@@ -9,6 +9,7 @@ pub const PATH: &str = "down_path";
 pub const DEFAULT_PATH: &str = "DCIM/TikTok";
 pub const WATERMARK: &str = "down_watermark";
 pub const SHARE: &str = "revanced_sanitize_sharing_links";
+pub const SPEN: &str = "spen_controls";
 pub const VIEWS: &str = "min_max_views";
 pub const LIKES: &str = "min_max_likes";
 pub const ALL: &str = "0-9223372036854775807";
@@ -26,6 +27,7 @@ pub struct Runtime {
     speed: AtomicU32,
     watermark: AtomicBool,
     share: AtomicBool,
+    spen: AtomicBool,
     cached: RwLock<Cached>,
 }
 
@@ -82,6 +84,7 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
         speed: AtomicU32::new(1f32.to_bits()),
         watermark: AtomicBool::new(true),
         share: AtomicBool::new(true),
+        spen: AtomicBool::new(true),
         cached: RwLock::new(Cached {
             filters: Filters {
                 ads: true,
@@ -114,6 +117,7 @@ impl Runtime {
         self.watermark
             .store(self.toggle(e, WATERMARK, true), Relaxed);
         self.share.store(self.toggle(e, SHARE, true), Relaxed);
+        self.spen.store(self.toggle(e, SPEN, true), Relaxed);
         let filters = self.read_filters(e);
         let path = self.read_path(e);
         if let Ok(mut cached) = self.cached.write() {
@@ -128,6 +132,10 @@ impl Runtime {
 
     pub fn share(&self) -> bool {
         self.share.load(Relaxed)
+    }
+
+    pub fn spen(&self) -> bool {
+        self.spen.load(Relaxed)
     }
 
     pub fn cached_filters(&self) -> Filters {

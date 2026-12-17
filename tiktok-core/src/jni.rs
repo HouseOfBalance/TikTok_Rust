@@ -18,6 +18,12 @@ pub(crate) fn obj(l: Obj) -> Arg {
 pub(crate) fn int(i: i32) -> Arg {
     Arg { i }
 }
+pub(crate) fn long(j: i64) -> Arg {
+    Arg { j }
+}
+pub(crate) fn float(f: f32) -> Arg {
+    Arg { f }
+}
 pub(crate) fn boolean(z: bool) -> Arg {
     Arg { z }
 }
@@ -150,6 +156,34 @@ impl Env {
     pub fn call_static_bool_id(self, class: Obj, id: MethodId, args: &[Arg]) -> Option<bool> {
         let value = jni!(self, CallStaticBooleanMethodA, class, id, args.as_ptr());
         self.checked(value)
+    }
+
+    pub fn static_long(self, owner: &CStr, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<i64> {
+        let class = self.class(owner)?;
+        let method = match self.static_method_id(class, name, sig) {
+            Some(m) => m,
+            None => {
+                self.drop_local(class);
+                return None;
+            }
+        };
+        let value = jni!(self, CallStaticLongMethodA, class, method, args.as_ptr());
+        self.drop_local(class);
+        self.checked(value)
+    }
+
+    pub fn static_obj(self, owner: &CStr, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<Obj> {
+        let class = self.class(owner)?;
+        let method = match self.static_method_id(class, name, sig) {
+            Some(m) => m,
+            None => {
+                self.drop_local(class);
+                return None;
+            }
+        };
+        let value = jni!(self, CallStaticObjectMethodA, class, method, args.as_ptr());
+        self.drop_local(class);
+        self.reference(value)
     }
 
     fn lookup(self, object: Obj, name: &CStr, sig: &CStr) -> Option<MethodId> {

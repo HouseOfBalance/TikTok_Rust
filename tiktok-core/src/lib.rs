@@ -3,6 +3,7 @@ mod hooks;
 mod jni;
 mod preferences;
 mod settings;
+mod spen;
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +55,7 @@ struct Config {
     feed: bool,
     share: bool,
     download: bool,
+    spen: bool,
 }
 
 impl Config {
@@ -69,6 +71,7 @@ impl Config {
             feed: get("feed"),
             share: get("share"),
             download: get("download"),
+            spen: get("spen"),
         }
     }
 }

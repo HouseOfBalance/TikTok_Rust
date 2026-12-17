@@ -59,6 +59,7 @@ On Windows add `.exe` to the executable name. `inspect` checks the manifest and 
 | `speed` | Yes | Enables speed controls and restores the saved speed with the current multiplier. |
 | `login` | Yes | Disables the two client-side forced-login checks. Server-side account requirements still apply. |
 | `google` | Yes | Edits binary manifest metadata and redirects sign-in when [ReVanced GmsCore](https://github.com/ReVanced/GmsCore) can resolve the intent. |
+| `spen` | Yes | Samsung S Pen controls on `MainActivity` (1x press = next video, 2x press = previous video, hold while hovering or swipe-left Air Action = open creator profile). Toggleable in Settings. |
 
 Supports both TikTok Global (`com.zhiliaoapp.musically`) and TikTok Asia (`com.ss.android.ugc.trill`).
 

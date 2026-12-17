@@ -155,6 +155,14 @@ impl Runtime {
                     Toggle(true),
                 )],
             }),
+            self.config.spen.then_some(Section {
+                title: "S Pen",
+                fields: &[(
+                    SPEN,
+                    "1x Next, 2x Prev, Hold/Swipe-left Profile",
+                    Toggle(true),
+                )],
+            }),
         ]
         .into_iter()
         .flatten()

@@ -23,6 +23,7 @@ struct Section {
 pub struct Method<'a> {
     pub id: u16,
     pub class: &'a str,
+    pub superclass: &'a str,
     pub name: &'a str,
     pub access: u32,
     pub params: Vec<&'a str>,
@@ -276,11 +277,18 @@ impl<'a> Dex<'a> {
     pub fn visit(&self, mut visit: impl FnMut(&Method<'a>) -> Result<()>) -> Result<()> {
         for class in 0..self.section(6).count {
             let mut def = self.row(6, class)?;
-            def.take(24)?;
+            def.take(8)?;
+            let sup_idx = def.int()?;
+            def.take(12)?;
             let data = def.int()?;
             if data == 0 {
                 continue;
             }
+            let superclass = if sup_idx == u32::MAX {
+                ""
+            } else {
+                self.ty(sup_idx.try_into()?)?
+            };
             let mut r = self.reader(data);
             let (sf, ifields, direct, virt) = (r.uleb()?, r.uleb()?, r.uleb()?, r.uleb()?);
             for _ in 0..sf.saturating_add(ifields) {
@@ -311,6 +319,7 @@ impl<'a> Dex<'a> {
                     visit(&Method {
                         id,
                         class,
+                        superclass,
                         name,
                         access,
                         params,

@@ -8,7 +8,12 @@ const OBJECT: &str = "Ljava/lang/Object;";
 const SYSTEM: &str = "Ljava/lang/System;";
 const STRING: &str = "Ljava/lang/String;";
 const VIEW: &str = "Landroid/view/View;";
+const ACTIVITY: &str = "Landroid/app/Activity;";
+const KEY_EVENT: &str = "Landroid/view/KeyEvent;";
+const MOTION_EVENT: &str = "Landroid/view/MotionEvent;";
 const CLICK: &str = "Landroid/view/View$OnClickListener;";
+const GENERIC: &str = "Landroid/view/View$OnGenericMotionListener;";
+const RUNNABLE: &str = "Ljava/lang/Runnable;";
 const INTENT: &str = "Landroid/content/Intent;";
 
 fn push(d: &mut Vec<u8>, n: usize) {
@@ -42,6 +47,10 @@ fn code(d: &mut Vec<u8>, ins: u16, words: &[u16]) -> usize {
     off
 }
 
+fn is_virtual(owner: &str, name: &str) -> bool {
+    owner == H && matches!(name, "onClick" | "onGenericMotion" | "run")
+}
+
 pub fn build() -> Vec<u8> {
     type Prototype<'a> = (&'a str, &'a [&'a str]);
     let mut methods: Vec<(&str, &str, Prototype)> = vec![
@@ -50,13 +59,17 @@ pub fn build() -> Vec<u8> {
         (H, "<init>", ("V", &[])),
         (H, "<clinit>", ("V", &[])),
         (H, "onClick", ("V", &[VIEW])),
+        (H, "onGenericMotion", ("Z", &[VIEW, MOTION_EVENT])),
+        (H, "run", ("V", &[])),
+        (H, "attach", ("V", &[ACTIVITY])),
+        (H, "key", ("Z", &[ACTIVITY, KEY_EVENT])),
         (H, "context", ("V", &["Landroid/content/Context;"])),
         (H, "feed", ("V", &[OBJECT])),
         (H, "follow", ("V", &[OBJECT])),
         (H, "sanitize", (STRING, &[STRING])),
         (H, "redirect", (INTENT, &[INTENT])),
         (H, "wrap", (VIEW, &[OBJECT, VIEW])),
-        (H, "init", ("Z", &["Landroid/app/Activity;"])),
+        (H, "init", ("Z", &[ACTIVITY])),
         (H, "path", (STRING, &[])),
         (H, "watermark", ("Z", &[])),
         (H, "getSpeed", ("F", &[])),
@@ -66,8 +79,9 @@ pub fn build() -> Vec<u8> {
     let mut protos: Vec<_> = methods.iter().map(|m| m.2).collect();
     protos.sort_unstable();
     protos.dedup();
-    let mut types = vec![OBJECT, SYSTEM, H, CLICK];
-    let mut lists = vec![&[CLICK][..]];
+    let ifaces: &[&str] = &[CLICK, GENERIC, RUNNABLE];
+    let mut types = vec![OBJECT, SYSTEM, H, CLICK, GENERIC, RUNNABLE];
+    let mut lists = vec![ifaces];
     let mut strings = vec!["tiktok_core"];
     let mut shorties = Vec::new();
     for &(ret, args) in &protos {
@@ -166,7 +180,7 @@ pub fn build() -> Vec<u8> {
         t(H),
         0x11,
         t(OBJECT),
-        offsets[&[CLICK][..]],
+        offsets[ifaces],
         u32::MAX as usize,
         0,
         defs,
@@ -177,10 +191,15 @@ pub fn build() -> Vec<u8> {
     {
         set(&mut d, class + 4 * i, v);
     }
-    d.extend([0, 0, (methods.len() - 3) as u8, 1]);
+    let direct_count = methods
+        .iter()
+        .filter(|m| m.0 == H && !is_virtual(m.0, m.1))
+        .count();
+    let virtual_count = methods.iter().filter(|m| is_virtual(m.0, m.1)).count();
+    d.extend([0, 0, direct_count as u8, virtual_count as u8]);
     let mut prev = 0;
     for (i, &(owner, name, _)) in methods.iter().enumerate() {
-        if owner != H || name == "onClick" {
+        if owner != H || is_virtual(owner, name) {
             continue;
         }
         let (flags, off) = match name {
@@ -193,9 +212,16 @@ pub fn build() -> Vec<u8> {
         leb(&mut d, off);
         prev = i;
     }
-    leb(&mut d, mid(H, "onClick") as usize);
-    leb(&mut d, 0x101);
-    leb(&mut d, 0);
+    let mut prev = 0;
+    for (i, &(owner, name, _)) in methods.iter().enumerate() {
+        if !is_virtual(owner, name) {
+            continue;
+        }
+        leb(&mut d, i - prev);
+        leb(&mut d, 0x101);
+        leb(&mut d, 0);
+        prev = i;
+    }
     map.push((0x2002, strings.len(), d.len()));
     for (i, v) in strings.iter().enumerate() {
         let off = d.len();
@@ -237,15 +263,23 @@ mod tests {
         );
         assert_eq!(&d[12..32], &Sha1::digest(&d[32..])[..]);
         assert_eq!(&d[8..12], adler2::adler32_slice(&d[12..]).to_le_bytes());
+        crate::dex::Dex::parse(&d)
+            .unwrap()
+            .visit(|_| Ok(()))
+            .unwrap();
         for s in [
             "Lrust/H;",
             "onClick",
+            "onGenericMotion",
+            "run",
+            "attach",
+            "key",
             "loadLibrary",
             "tiktok_core",
             "watermark",
             "getSpeed",
         ] {
-            assert!(d.windows(s.len()).any(|x| x == s.as_bytes()));
+            assert!(d.windows(s.len()).any(|x| x == s.as_bytes()), "missing {s}");
         }
     }
 }

@@ -17,6 +17,10 @@ const INTENT: &str = "Landroid/content/Intent;";
 const VIEW: &str = "Landroid/view/View;";
 const PUT:&str="Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
 
+const MAIN_ACTIVITY: &str = "Lcom/ss/android/ugc/aweme/main/MainActivity;";
+const BASE_ACTIVITY: &str = "Lcom/bytedance/ies/foundation/activity/BaseActivity;";
+const KEY_EVENT: &str = "Landroid/view/KeyEvent;";
+
 const GROUPS: &[(&str, &[&str])] = &[
     ("feed", &["service", "feed1", "feed2", "follow"]),
     (
@@ -28,6 +32,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("speed", &["speed", "renderSpeed", "speedAvailable"]),
     ("share", &["sanitize"]),
     ("settings", &["wrap", "init"]),
+    ("spen", &["spenAttach", "spenKey"]),
 ];
 
 pub struct Plan {
@@ -80,7 +85,7 @@ impl Plan {
                 .with_context(|| format!("unknown patch '{name}'"))?;
             groups.insert(g);
         }
-        if groups.contains("feed") || groups.contains("downloads") {
+        if groups.contains("feed") || groups.contains("downloads") || groups.contains("spen") {
             groups.insert("settings");
         }
         Ok(Self {
@@ -162,9 +167,7 @@ impl Plan {
             let instance = m.access & 8 == 0;
             if self.native() && instance && m.ret == "V" {
                 let reg = match (m.class, m.name) {
-                    ("Lcom/ss/android/ugc/aweme/main/MainActivity;", "onCreate")
-                        if m.params == ["Landroid/os/Bundle;"] =>
-                    {
+                    (MAIN_ACTIVITY, "onCreate") if m.params == ["Landroid/os/Bundle;"] => {
                         Some(this)
                     }
                     (
@@ -177,6 +180,31 @@ impl Plan {
                 if let Some(reg) = reg {
                     out.push(one(m, 0, reg, "context(Landroid/content/Context;)V", false));
                     self.hit("context");
+                }
+            }
+            if self.has("spen") && instance {
+                if m.class == MAIN_ACTIVITY
+                    && m.name == "onResume"
+                    && m.ret == "V"
+                    && m.params.is_empty()
+                {
+                    out.push(one(m, 0, this, "attach(Landroid/app/Activity;)V", false));
+                    self.hit("spenAttach");
+                }
+                if m.name == "dispatchKeyEvent"
+                    && m.ret == "Z"
+                    && m.params == [KEY_EVENT]
+                    && (m.class == MAIN_ACTIVITY || m.superclass == BASE_ACTIVITY)
+                {
+                    ensure!(this > 0, "no local in dispatchKeyEvent");
+                    out.push(
+                        Edit::insert(m.id, 0, vec![0x0277, 0, this, 0x0a, 0x38, 4, 0x1012, 0x0f])
+                            .method(
+                                1,
+                                hook("key(Landroid/app/Activity;Landroid/view/KeyEvent;)Z"),
+                            ),
+                    );
+                    self.hit("spenKey");
                 }
             }
             if self.has("login") && m.class.ends_with("/MandatoryLoginService;") {
@@ -563,6 +591,7 @@ mod tests {
         let mut m = Method {
             id: 0,
             class: FEED_API,
+            superclass: "Ljava/lang/Object;",
             name: "LIZIZ",
             access: 1,
             params: vec![],

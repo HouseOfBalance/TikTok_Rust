@@ -2,10 +2,56 @@ use super::*;
 
 #[test]
 fn config_parses_enabled_flags() {
-    let cfg = Config::parse("feed=1\nshare=1\n");
-    assert!(cfg.feed && cfg.share && !cfg.download);
+    let cfg = Config::parse("feed=1\nshare=1\nspen=1\n");
+    assert!(cfg.feed && cfg.share && cfg.spen && !cfg.download);
     let empty = Config::parse("");
-    assert!(!empty.feed && !empty.share && !empty.download);
+    assert!(!empty.feed && !empty.share && !empty.download && !empty.spen);
+}
+
+#[test]
+fn spen_button_machine_handles_single_double_and_hold() {
+    use crate::spen::{is_handled_key, map_key, swipe_points, Action, ButtonMachine};
+
+    // Single click -> waits debounce -> Next
+    let mut m = ButtonMachine::default();
+    assert_eq!(m.on_button(true, 100), (None, Some(450)));
+    assert_eq!(m.on_button(false, 200), (None, Some(280)));
+    assert_eq!(m.on_tick(400), None);
+    assert_eq!(m.on_tick(480), Some(Action::Next));
+    assert_eq!(m.on_tick(600), None);
+
+    // Double click within 280ms -> Prev immediately
+    assert_eq!(m.on_button(true, 1000), (None, Some(450)));
+    assert_eq!(m.on_button(false, 1080), (None, Some(280)));
+    assert_eq!(m.on_button(true, 1180), (None, Some(450)));
+    assert_eq!(m.on_button(false, 1250), (Some(Action::Prev), None));
+    assert_eq!(m.on_tick(2000), None);
+
+    // Hold >= 450ms -> Profile on timer, release does not double-fire
+    assert_eq!(m.on_button(true, 3000), (None, Some(450)));
+    assert_eq!(m.on_tick(3449), None);
+    assert_eq!(m.on_tick(3450), Some(Action::Profile));
+    assert_eq!(m.on_button(false, 3600), (None, None));
+
+    // Remote Bluetooth S Pen key mapping
+    assert!(is_handled_key(93) && is_handled_key(92) && is_handled_key(140));
+    assert!(!is_handled_key(4)); // Back key must never be intercepted
+    assert_eq!(map_key(93, 0, false), Some(Action::Next));
+    assert_eq!(map_key(92, 0, false), Some(Action::Prev));
+    assert_eq!(map_key(140, 0, false), Some(Action::Profile));
+    assert_eq!(map_key(93, 1, false), Some(Action::Profile));
+    assert_eq!(map_key(93, 0, true), Some(Action::Profile));
+    assert_eq!(map_key(85, 0, false), Some(Action::Next));
+    assert_eq!(map_key(87, 0, false), Some(Action::Prev));
+    assert_eq!(map_key(88, 0, false), Some(Action::Profile));
+
+    // Swipe geometry stays inside safe viewport bounds
+    let (x0, y0, x1, y1) = swipe_points(Action::Next, 1080.0, 2400.0);
+    assert!(x0 == x1 && y0 > y1);
+    let (_, py0, _, py1) = swipe_points(Action::Prev, 1080.0, 2400.0);
+    assert!(py0 < py1);
+    let (px0, _, px1, _) = swipe_points(Action::Profile, 1080.0, 2400.0);
+    assert!(px0 > px1);
 }
 
 #[test]

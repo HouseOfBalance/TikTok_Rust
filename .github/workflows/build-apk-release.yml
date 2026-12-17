@@ -18,7 +18,7 @@ on:
       patches:
         description: "Comma-separated patches or 'all'"
         required: false
-        default: "feed,downloads,login,google,speed,share,settings"
+        default: "feed,downloads,login,google,speed,share,settings,spen"
         type: string
       slim:
         description: "Prune unneeded splits/assets, keep TikTok Shop & Checkout, compress .so/DEX with Deflate 9"
@@ -130,11 +130,23 @@ jobs:
           if [ -d splits ]; then
             echo "Detected split APK bundle; merging with APKEditor..."
             rm -f input_raw.zip
+            ANDROID_JAR="$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -n 1)"
+            python3 tools/build_spen_split.py build \
+              --aapt "$TOOLS/aapt" --aapt2 "$TOOLS/aapt2" \
+              --android-jar "$ANDROID_JAR" \
+              --base splits/base.apk \
+              --out splits/split_spen_remote.apk
             curl -fSL --retry 3 \
               "https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar" \
               -o APKEditor.jar
             java -Xmx4g -jar APKEditor.jar m -i splits -o input.apk \
               -clean-meta -extractNativeLibs true
+            if ! python3 tools/build_spen_split.py verify --aapt "$TOOLS/aapt" --apk input.apk; then
+              echo "Fallback: APKEditor did not merge MainActivity REMOTE_ACTION cleanly; re-merging without split_spen_remote.apk"
+              rm -f splits/split_spen_remote.apk input.apk
+              java -Xmx4g -jar APKEditor.jar m -i splits -o input.apk \
+                -clean-meta -extractNativeLibs true
+            fi
             rm -rf splits APKEditor.jar
           else
             mv input_raw.zip input.apk

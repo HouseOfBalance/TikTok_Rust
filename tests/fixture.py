@@ -59,6 +59,13 @@ def sources(root):
             super.onCreate(state);
             setTitle("Synthetic patcher test");
         }
+        public void onResume() {
+            super.onResume();
+        }
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            boolean handled = super.dispatchKeyEvent(event);
+            return handled;
+        }
     """, "extends Activity")
     for task in ("JatoInitTask", "StoreRegionInitTask"):
         java(aw + "legoImp.task." + task, """

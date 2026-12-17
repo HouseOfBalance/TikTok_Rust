@@ -61,7 +61,7 @@ def verify(root, source):
         assert apk.testzip() is None
         for name in ("assets/stream.bin", "assets/decompressed.txt"):
             assert apk.getinfo(name).CRC == original.getinfo(name).CRC
-        assert b"feed=1\ndownload=1\nshare=1\n" == apk.read("assets/rust.cfg")
+        assert b"feed=1\ndownload=1\nshare=1\nspen=1\n" == apk.read("assets/rust.cfg")
         for abi in ("arm64-v8a", "armeabi-v7a"):
             lib = apk.getinfo(f"lib/{abi}/libtiktok_core.so")
             raw.seek(lib.header_offset + 26)
@@ -80,7 +80,7 @@ def verify(root, source):
         first = body.split(f"BaseListFragmentPanel.{name}:", 1)[1].splitlines()[1]
         assert "invoke-virtual/range" in first and getter in first, first
     assert body.count("PlayerController;.applyRate:(F)V") == 2
-    for method in ("sanitize", "feed", "follow", "wrap", "init",
+    for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key",
                    "getSpeed", "speed", "watermark", "path", "redirect", "context"):
         assert f"Lrust/H;.{method}:" in body, method
     assert "loadLibrary" in dump("classes2.dex")
