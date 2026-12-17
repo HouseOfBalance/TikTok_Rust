@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 use crate::{jni::*, preferences::*};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 const ACTION_DOWN: i32 = 0;
 const ACTION_UP: i32 = 1;
@@ -242,27 +242,40 @@ fn start_swipe(e: Env, view: Obj, action: Action) -> Option<()> {
     Some(())
 }
 
+struct CachedClass(Obj);
+unsafe impl Send for CachedClass {}
+unsafe impl Sync for CachedClass {}
+
+static MAIN_CLS: OnceLock<CachedClass> = OnceLock::new();
+static EDIT_CLS: OnceLock<CachedClass> = OnceLock::new();
+
+fn cached_class(slot: &OnceLock<CachedClass>, e: Env, name: &CStr) -> Option<Obj> {
+    if let Some(c) = slot.get() {
+        return Some(c.0);
+    }
+    let local = e.class(name)?;
+    let global = e.global(local);
+    e.drop_local(local);
+    let global = global?;
+    if let Err(dup) = slot.set(CachedClass(global)) {
+        e.drop_global(dup.0);
+    }
+    Some(slot.get()?.0)
+}
+
 fn is_editing_text(e: Env, activity: Obj) -> bool {
     let Some(focus) = e.call(activity, c"getCurrentFocus", c"()Landroid/view/View;", &[]) else {
         return false;
     };
-    let Some(edit_cls) = e.class(c"android/widget/EditText") else {
-        e.drop_local(focus);
-        return false;
-    };
-    let editing = e.instance_of(focus, edit_cls);
-    e.drop_local(edit_cls);
+    let editing = cached_class(&EDIT_CLS, e, c"android/widget/EditText")
+        .is_some_and(|cls| e.instance_of(focus, cls));
     e.drop_local(focus);
     editing
 }
 
 fn is_main_activity(e: Env, activity: Obj) -> bool {
-    let Some(main_cls) = e.class(c"com/ss/android/ugc/aweme/main/MainActivity") else {
-        return false;
-    };
-    let ok = e.instance_of(activity, main_cls);
-    e.drop_local(main_cls);
-    ok
+    cached_class(&MAIN_CLS, e, c"com/ss/android/ugc/aweme/main/MainActivity")
+        .is_some_and(|cls| e.instance_of(activity, cls))
 }
 
 fn decor_view(e: Env, activity: Obj) -> Option<Obj> {

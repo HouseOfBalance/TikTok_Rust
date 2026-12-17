@@ -14,8 +14,8 @@ OPTIONAL = {
     "df_camera_biz", "df_ccdc_impl_ocr", "df_im_bootfinish", "df_kakao",
     "df_kids_mode", "df_line", "df_line_nonus", "df_live_cast",
     "df_live_p2p", "df_live_quic", "df_live_rtmglobal", "df_music_dsp",
-    "df_oppo_hyperboost", "df_ship", "df_social_fi", "df_wallpaper_main",
-    "df_game",
+    "df_oppo_hyperboost", "df_player_optional", "df_ship", "df_social_fi",
+    "df_wallpaper_main", "df_game",
 }
 ABIS = {"arm64_v8a", "armeabi_v7a", "armeabi", "x86", "x86_64", "riscv64"}
 DENSITIES = {"ldpi", "mdpi", "tvdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"}

@@ -1,4 +1,3 @@
-use std::ops::RangeInclusive;
 mod hooks;
 mod jni;
 mod preferences;
@@ -32,11 +31,11 @@ fn sanitize(mut input: &str) -> String {
     out
 }
 
-fn parse_range(text: &str) -> Option<RangeInclusive<i64>> {
+fn parse_range(text: &str) -> Option<(i64, i64)> {
     let (min, max) = text.split_once('-')?;
     let min = min.parse().ok()?;
     let max = max.parse().ok()?;
-    (0 <= min && min <= max).then_some(min..=max)
+    (0 <= min && min <= max).then_some((min, max))
 }
 
 fn valid_path(path: &str) -> bool {
@@ -76,15 +75,15 @@ impl Config {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct Filters {
     ads: bool,
     live: bool,
     story: bool,
     image: bool,
     shop: bool,
-    views: Option<RangeInclusive<i64>>,
-    likes: Option<RangeInclusive<i64>>,
+    views: Option<(i64, i64)>,
+    likes: Option<(i64, i64)>,
 }
 
 impl Filters {
@@ -113,8 +112,8 @@ impl Filters {
         }
         if self.views.is_some() || self.likes.is_some() {
             if let Some((views, likes)) = counts() {
-                if self.views.as_ref().is_some_and(|r| !r.contains(&views))
-                    || self.likes.as_ref().is_some_and(|r| !r.contains(&likes))
+                if self.views.is_some_and(|(lo, hi)| views < lo || views > hi)
+                    || self.likes.is_some_and(|(lo, hi)| likes < lo || likes > hi)
                 {
                     return true;
                 }

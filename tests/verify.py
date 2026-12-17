@@ -80,7 +80,7 @@ def verify(root, source):
         first = body.split(f"BaseListFragmentPanel.{name}:", 1)[1].splitlines()[1]
         assert "invoke-virtual/range" in first and getter in first, first
     assert body.count("PlayerController;.applyRate:(F)V") == 2
-    for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key",
+    for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key", "hasGms",
                    "getSpeed", "speed", "watermark", "path", "redirect", "context"):
         assert f"Lrust/H;.{method}:" in body, method
     assert "loadLibrary" in dump("classes2.dex")

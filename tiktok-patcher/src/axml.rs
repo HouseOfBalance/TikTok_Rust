@@ -1,7 +1,16 @@
 //! Binary XML. Borrow pool entries and defer writes until the full shape is checked.
 use anyhow::{ensure, Context, Result};
 
-const PACKAGES: [&str; 2] = ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"];
+const PACKAGES: [(&str, &str); 2] = [
+    (
+        "com.zhiliaoapp.musically",
+        "d79f7cb8509a5e7e71c4f2afcfb75ea8c87177ca",
+    ),
+    (
+        "com.ss.android.ugc.trill",
+        "00a584e375b5573c89e1f06f5cf60d0d65ddb632",
+    ),
+];
 const SCREEN: &str = "google_analytics_automatic_screen_reporting_enabled";
 const CAST: &str = "com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME";
 const PROVIDER: &str = "com.ss.chromecast.source.impl.CastOptionsProvider";
@@ -10,11 +19,8 @@ const WALLPAPERS: [&str; 2] = [
     "com.ss.android.ugc.tiktok.livewallpaper",
 ];
 const MICROG_PKG: &str = "app.revanced.android.gms";
-const FIXED_REPLACEMENTS: [(&str, &str); 3] = [
-    (SCREEN, "app.revanced.android.gms.SPOOFED_PACKAGE_NAME"),
-    (CAST, "app.revanced.android.gms.SPOOFED_PACKAGE_SIGNATURE"),
-    (PROVIDER, "d79f7cb8509a5e7e71c4f2afcfb75ea8c87177ca"),
-];
+const SPOOF_NAME_KEY: &str = "app.revanced.android.gms.SPOOFED_PACKAGE_NAME";
+const SPOOF_SIG_KEY: &str = "app.revanced.android.gms.SPOOFED_PACKAGE_SIGNATURE";
 
 fn u32_at(d: &[u8], p: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(
@@ -173,12 +179,20 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<bool> {
         p += size;
     }
     let pkg = package.context("missing manifest package")?;
+    let sig_sha1 = if pool.is(pkg, PACKAGES[0].0)? {
+        Some(PACKAGES[0].1)
+    } else if pool.is(pkg, PACKAGES[1].0)? {
+        Some(PACKAGES[1].1)
+    } else {
+        None
+    };
     ensure!(
-        stack.is_empty() && (pool.is(pkg, PACKAGES[0])? || pool.is(pkg, PACKAGES[1])?),
+        stack.is_empty() && sig_sha1.is_some(),
         "expected TikTok package ({} or {})",
-        PACKAGES[0],
-        PACKAGES[1]
+        PACKAGES[0].0,
+        PACKAGES[1].0
     );
+    let sig_sha1 = sig_sha1.unwrap();
     if !google {
         return Ok(extract_native_libs);
     }
@@ -190,8 +204,13 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<bool> {
     let wallpaper_id = pool
         .find(WALLPAPERS[0])
         .or_else(|_| pool.find(WALLPAPERS[1]))?;
+    let replacements = [
+        (SCREEN, SPOOF_NAME_KEY),
+        (CAST, SPOOF_SIG_KEY),
+        (PROVIDER, sig_sha1),
+    ];
     let mut edits = [(0usize, ""); 4];
-    for (i, (key, val)) in FIXED_REPLACEMENTS.iter().enumerate() {
+    for (i, (key, val)) in replacements.iter().enumerate() {
         let (off, s) = pool.entry(pool.find(key)?)?;
         ensure!(
             val.len() <= key.len()
@@ -308,12 +327,12 @@ mod tests {
     }
 
     fn fixture() -> Vec<u8> {
-        fixture_for(PACKAGES[0], WALLPAPERS[0], None)
+        fixture_for(PACKAGES[0].0, WALLPAPERS[0], None)
     }
 
     #[test]
     fn metadata_is_replaced_in_place() {
-        for (pkg, wp) in [(PACKAGES[0], WALLPAPERS[0]), (PACKAGES[1], WALLPAPERS[1])] {
+        for ((pkg, sig), wp) in PACKAGES.into_iter().zip(WALLPAPERS) {
             let mut d = fixture_for(pkg, wp, None);
             let n = d.len();
             let first = 8 + u32_at(&d, 12).unwrap() as usize + 56 + 36;
@@ -323,14 +342,13 @@ mod tests {
                 assert_eq!(u32_at(&d, p + 64).unwrap(), 2);
                 assert_eq!(u32_at(&d, p + 72).unwrap(), 2);
             }
-            for (_, v) in FIXED_REPLACEMENTS {
-                assert!(Pool::parse(&d).unwrap().find(v).is_ok());
+            for v in [SPOOF_NAME_KEY, SPOOF_SIG_KEY, sig, MICROG_PKG] {
+                assert!(Pool::parse(&d).unwrap().find(v).is_ok(), "missing {v}");
             }
-            assert!(Pool::parse(&d).unwrap().find(MICROG_PKG).is_ok());
         }
-        let mut enabled = fixture_for(PACKAGES[1], WALLPAPERS[1], Some(true));
+        let mut enabled = fixture_for(PACKAGES[1].0, WALLPAPERS[1], Some(true));
         assert!(patch(&mut enabled, false).unwrap());
-        let mut disabled = fixture_for(PACKAGES[1], WALLPAPERS[1], Some(false));
+        let mut disabled = fixture_for(PACKAGES[1].0, WALLPAPERS[1], Some(false));
         assert!(!patch(&mut disabled, false).unwrap());
     }
 

@@ -69,8 +69,8 @@ fn feed_applies_related_flags_and_keeps_missing_statistics() {
         image: true,
         story: true,
         shop: true,
-        views: Some(2..=5),
-        likes: Some(1..=8),
+        views: Some((2, 5)),
+        likes: Some((1, 8)),
     };
     assert!(f.any_active());
     for flag in [
@@ -111,10 +111,9 @@ fn removes_queries_only_from_web_links() {
 
 #[test]
 fn counts_are_inclusive_and_fit_android_long() {
-    let range = parse_range("3-6").unwrap();
-    assert!(range.contains(&3) && range.contains(&6));
-    assert!(!range.contains(&2) && !range.contains(&7));
-    assert_eq!(parse_range("0-9223372036854775807"), Some(0..=i64::MAX));
+    let (lo, hi) = parse_range("3-6").unwrap();
+    assert_eq!((lo, hi), (3, 6));
+    assert_eq!(parse_range("0-9223372036854775807"), Some((0, i64::MAX)));
     for bad in ["", "-1-3", "3-1", "1-2-3", "0-9223372036854775808"] {
         assert_eq!(parse_range(bad), None);
     }

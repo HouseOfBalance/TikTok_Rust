@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 use crate::{jni::*, preferences::*, Filters};
-use std::ptr::null_mut;
+use std::{ptr::null_mut, sync::OnceLock};
 
 #[no_mangle]
 extern "system" fn Java_rust_H_context(e: Env, _: Obj, context: Obj) {
@@ -62,9 +62,9 @@ extern "system" fn Java_rust_H_follow(e: Env, _: Obj, list: Obj) {
     filter(e, list, true);
 }
 
-struct BatchIds {
-    aweme_cls: Option<Obj>,
-    follow_aweme: Option<FieldId>,
+// Process-lifetime JNI method/class cache for hot-path feed filtering.
+// All jclass entries are GlobalRefs; jmethodIDs are process-constant in ART.
+struct FeedIds {
     is_ad: Option<MethodId>,
     is_promo: Option<MethodId>,
     is_live_ext: Option<(Obj, MethodId)>,
@@ -80,106 +80,91 @@ struct BatchIds {
     get_digg: Option<MethodId>,
     get_share_url: Option<MethodId>,
 }
+unsafe impl Send for FeedIds {}
+unsafe impl Sync for FeedIds {}
 
-impl BatchIds {
-    fn resolve(e: Env, rules: &Filters) -> Self {
-        let aweme_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/Aweme");
-        let mid =
-            |cls: Option<Obj>, name: &CStr, sig: &CStr| cls.and_then(|c| e.method_id(c, name, sig));
-        let static_ext = |cls_name: &CStr, name: &CStr| {
-            let cls = e.class(cls_name)?;
-            match e.static_method_id(cls, name, c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z") {
-                Some(m) => Some((cls, m)),
+static FEED_IDS: OnceLock<FeedIds> = OnceLock::new();
+
+impl FeedIds {
+    fn resolve(e: Env) -> Option<Self> {
+        let aweme_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/Aweme")?;
+        let mid = |cls: Obj, name: &CStr, sig: &CStr| e.method_id(cls, name, sig);
+        let global_ext = |cls_name: &CStr| -> Option<Obj> {
+            let local = e.class(cls_name)?;
+            let global = e.global(local);
+            e.drop_local(local);
+            global
+        };
+        let is_live_ext =
+            global_ext(c"com/ss/android/ugc/aweme/feed/model/AwemeSaaSExtKt").and_then(|c| match e
+                .static_method_id(
+                    c,
+                    c"isLive",
+                    c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
+                ) {
+                Some(m) => Some((c, m)),
                 None => {
-                    e.drop_local(cls);
+                    e.drop_global(c);
                     None
                 }
-            }
-        };
-        let is_live_ext = if rules.live {
-            static_ext(
-                c"com/ss/android/ugc/aweme/feed/model/AwemeSaaSExtKt",
-                c"isLive",
+            });
+        let ext_cls = global_ext(c"com/ss/android/ugc/aweme/feed/model/AwemeExtKt");
+        let is_image_ext = ext_cls.and_then(|c| {
+            e.static_method_id(
+                c,
+                c"isImage",
+                c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
             )
-        } else {
-            None
-        };
-        let (is_image_ext, is_photo_ext) = if rules.image {
-            let ext_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeExtKt");
-            let img = ext_cls.and_then(|c| {
-                e.static_method_id(
-                    c,
-                    c"isImage",
-                    c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
-                )
-                .map(|m| (c, m))
-            });
-            let photo = ext_cls.and_then(|c| {
-                e.static_method_id(
-                    c,
-                    c"isPhotoMode",
-                    c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
-                )
-                .map(|m| (c, m))
-            });
-            (img, photo)
-        } else {
-            (None, None)
-        };
-        let need_counts = rules.views.is_some() || rules.likes.is_some();
-        let stats_cls = if need_counts {
-            e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeStatistics")
-        } else {
-            None
-        };
-        Self {
-            aweme_cls,
-            follow_aweme: None,
-            is_ad: rules.ads.then(|| mid(aweme_cls, c"isAd", c"()Z")).flatten(),
-            is_promo: rules
-                .ads
-                .then(|| mid(aweme_cls, c"isWithPromotionalMusic", c"()Z"))
-                .flatten(),
+            .map(|m| (c, m))
+        });
+        let is_photo_ext = ext_cls.and_then(|c| {
+            e.static_method_id(
+                c,
+                c"isPhotoMode",
+                c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
+            )
+            .map(|m| (c, m))
+        });
+        if is_image_ext.is_none() && is_photo_ext.is_none() {
+            if let Some(c) = ext_cls {
+                e.drop_global(c);
+            }
+        }
+        let stats_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeStatistics");
+        let ids = Self {
+            is_ad: mid(aweme_cls, c"isAd", c"()Z"),
+            is_promo: mid(aweme_cls, c"isWithPromotionalMusic", c"()Z"),
             is_live_ext,
-            is_live: (rules.live && is_live_ext.is_none())
+            is_live: is_live_ext
+                .is_none()
                 .then(|| mid(aweme_cls, c"isLive", c"()Z"))
                 .flatten(),
-            is_live_replay: rules
-                .live
-                .then(|| mid(aweme_cls, c"isLiveReplay", c"()Z"))
-                .flatten(),
-            is_story: rules
-                .story
-                .then(|| mid(aweme_cls, c"getIsTikTokStory", c"()Z"))
-                .flatten(),
+            is_live_replay: mid(aweme_cls, c"isLiveReplay", c"()Z"),
+            is_story: mid(aweme_cls, c"getIsTikTokStory", c"()Z"),
             is_image_ext,
-            is_image: (rules.image && is_image_ext.is_none())
+            is_image: is_image_ext
+                .is_none()
                 .then(|| mid(aweme_cls, c"isImage", c"()Z"))
                 .flatten(),
             is_photo_ext,
-            is_photo: (rules.image && is_photo_ext.is_none())
+            is_photo: is_photo_ext
+                .is_none()
                 .then(|| mid(aweme_cls, c"isPhotoMode", c"()Z"))
                 .flatten(),
-            get_stats: need_counts
-                .then(|| {
-                    mid(
-                        aweme_cls,
-                        c"getStatistics",
-                        c"()Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;",
-                    )
-                })
-                .flatten(),
-            get_play: need_counts
-                .then(|| mid(stats_cls, c"getPlayCount", c"()J"))
-                .flatten(),
-            get_digg: need_counts
-                .then(|| mid(stats_cls, c"getDiggCount", c"()J"))
-                .flatten(),
-            get_share_url: rules
-                .shop
-                .then(|| mid(aweme_cls, c"getShareUrl", c"()Ljava/lang/String;"))
-                .flatten(),
+            get_stats: mid(
+                aweme_cls,
+                c"getStatistics",
+                c"()Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;",
+            ),
+            get_play: stats_cls.and_then(|c| mid(c, c"getPlayCount", c"()J")),
+            get_digg: stats_cls.and_then(|c| mid(c, c"getDiggCount", c"()J")),
+            get_share_url: mid(aweme_cls, c"getShareUrl", c"()Ljava/lang/String;"),
+        };
+        if let Some(c) = stats_cls {
+            e.drop_local(c);
         }
+        e.drop_local(aweme_cls);
+        Some(ids)
     }
 
     fn flag(&self, e: Env, aweme: Obj, name: &CStr) -> bool {
@@ -220,6 +205,23 @@ impl BatchIds {
     }
 }
 
+fn feed_ids(e: Env) -> Option<&'static FeedIds> {
+    if let Some(ids) = FEED_IDS.get() {
+        return Some(ids);
+    }
+    let resolved = FeedIds::resolve(e)?;
+    if let Err(unused) = FEED_IDS.set(resolved) {
+        // Rare concurrent first-load race: release duplicate global refs.
+        if let Some((c, _)) = unused.is_live_ext {
+            e.drop_global(c);
+        }
+        if let Some((c, _)) = unused.is_image_ext.or(unused.is_photo_ext) {
+            e.drop_global(c);
+        }
+    }
+    FEED_IDS.get()
+}
+
 fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
     let rules = RUNTIME.get().map_or_else(
         || Filters {
@@ -231,7 +233,8 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
     if !rules.any_active() {
         return Some(());
     }
-    e.frame(32, || {
+    e.frame(24, || {
+        let ids = feed_ids(e)?;
         let items = e.field(list, c"items", c"Ljava/util/List;").or_else(|| {
             if following {
                 e.field(list, c"mItems", c"Ljava/util/List;")
@@ -244,10 +247,7 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
         let has_next = e.method_id(iter_cls, c"hasNext", c"()Z")?;
         let next = e.method_id(iter_cls, c"next", c"()Ljava/lang/Object;")?;
         let remove = e.method_id(iter_cls, c"remove", c"()V")?;
-        let mut ids = BatchIds::resolve(e, &rules);
-        if ids.aweme_cls.is_none() {
-            return Some(());
-        }
+        let mut follow_aweme: Option<FieldId> = None;
         while e.call_bool_id(iterator, has_next, &[])? {
             e.frame(16, || {
                 let item = e.call_nullable_id(iterator, next, &[])?;
@@ -255,16 +255,16 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
                     return Some(());
                 }
                 let aweme = if following {
-                    if ids.follow_aweme.is_none() {
+                    if follow_aweme.is_none() {
                         if let Some(cls) = e.class_of(item) {
-                            ids.follow_aweme = e.field_id(
+                            follow_aweme = e.field_id(
                                 cls,
                                 c"aweme",
                                 c"Lcom/ss/android/ugc/aweme/feed/model/Aweme;",
                             );
                         }
                     }
-                    let Some(fid) = ids.follow_aweme else {
+                    let Some(fid) = follow_aweme else {
                         return Some(());
                     };
                     let Some(a) = e.get_obj_field(item, fid) else {
@@ -292,6 +292,29 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
         }
         Some(())
     })
+}
+
+#[no_mangle]
+extern "system" fn Java_rust_H_hasGms(e: Env, _: Obj) -> bool {
+    let mut found = false;
+    let _ = e.frame(16, || {
+        let app = RUNTIME.get()?.app;
+        let manager = e.call(
+            app,
+            c"getPackageManager",
+            c"()Landroid/content/pm/PackageManager;",
+            &[],
+        )?;
+        let info = e.call(
+            manager,
+            c"getPackageInfo",
+            c"(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+            &[e.string("app.revanced.android.gms")?, int(0)],
+        );
+        found = info.is_some();
+        Some(())
+    });
+    found
 }
 
 #[no_mangle]

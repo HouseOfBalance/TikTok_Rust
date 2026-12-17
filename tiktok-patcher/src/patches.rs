@@ -267,7 +267,13 @@ impl Plan {
                 {
                     let key = if tap { "oneTap" } else { "available" };
                     if !self.hits.contains_key(key) {
-                        out.push(early(m, 1)?);
+                        ensure!(m.regs > 0, "no register in Google availability check");
+                        // Use native GoogleAuth only when ReVanced GmsCore is installed;
+                        // otherwise return false so TikTok seamlessly falls back to GoogleWebAuth.
+                        out.push(
+                            Edit::replace(m.id, 0, m.code.len(), vec![0x71, 0, 0, 0x0a, 0x0f])
+                                .method(1, hook("hasGms()Z")),
+                        );
                         self.hit(key);
                     }
                     return Ok(());

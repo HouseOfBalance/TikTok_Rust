@@ -139,13 +139,18 @@ impl Runtime {
     }
 
     pub fn cached_filters(&self) -> Filters {
-        self.cached
-            .read()
-            .map(|c| c.filters.clone())
-            .unwrap_or_else(|_| Filters {
-                ads: true,
-                ..Filters::default()
-            })
+        self.cached.read().map(|c| c.filters).unwrap_or(Filters {
+            ads: true,
+            ..Filters {
+                ads: false,
+                live: false,
+                story: false,
+                image: false,
+                shop: false,
+                views: None,
+                likes: None,
+            }
+        })
     }
 
     pub fn cached_path(&self) -> String {
