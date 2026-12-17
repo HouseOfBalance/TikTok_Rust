@@ -24,6 +24,24 @@ on:
         description: "Optional SIM spoof: ISO MCCMNC NAME (e.g. 'us 310160 T-Mobile')"
         required: false
         type: string
+      slim:
+        description: "Prune reviewed on-demand splits and optional assets, use Deflate 9"
+        default: true
+        type: boolean
+      abi:
+        description: "Native architecture in slim mode"
+        type: choice
+        options: [arm64-v8a, armeabi-v7a]
+        default: arm64-v8a
+      languages:
+        description: "Language configurations for slim bundles (comma-separated)"
+        default: "vi,en"
+        type: string
+      dpi:
+        description: "Density configuration for slim bundles"
+        default: xxhdpi
+        type: choice
+        options: [ldpi, mdpi, tvdpi, hdpi, xhdpi, xxhdpi, xxxhdpi]
 
 permissions:
   contents: write
@@ -31,6 +49,11 @@ permissions:
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
+    env:
+      SLIM: ${{ inputs.slim }}
+      TARGET_ABI: ${{ inputs.abi }}
+      TARGET_DPI: ${{ inputs.dpi }}
+      LANGUAGES: ${{ inputs.languages }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -97,11 +120,14 @@ jobs:
             exit 1
           fi
 
-          # Detect split bundle (.apks/.xapk containing base.apk) vs standalone APK
-          if unzip -Z1 input_raw.zip | grep -qx 'base\.apk'; then
+          TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          SELECT=()
+          if [ "$SLIM" = true ]; then
+            SELECT+=(--slim --abi "$TARGET_ABI" --languages "$LANGUAGES" --dpi "$TARGET_DPI")
+          fi
+          python3 tools/select_splits.py input_raw.zip splits --aapt "$TOOLS/aapt" "${SELECT[@]}"
+          if [ -d splits ]; then
             echo "Detected split APK bundle; merging with APKEditor..."
-            mkdir -p splits
-            unzip -q input_raw.zip '*.apk' -d splits
             rm -f input_raw.zip
             curl -fSL --retry 3 \
               "https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar" \
@@ -130,6 +156,9 @@ jobs:
           fi
 
           ARGS=(--patches "$PATCHES" --key signing.key)
+          if [ "$SLIM" = true ]; then
+            ARGS+=(--slim --abi "$TARGET_ABI")
+          fi
           if [ -n "$SIM_OPT" ]; then
             read -r SIM_ISO SIM_MCCMNC SIM_NAME <<< "$SIM_OPT"
             if [ -z "${SIM_ISO:-}" ] || [ -z "${SIM_MCCMNC:-}" ] || [ -z "${SIM_NAME:-}" ]; then

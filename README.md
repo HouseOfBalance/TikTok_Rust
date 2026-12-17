@@ -67,6 +67,22 @@ On Windows add `.exe` to the executable name. `inspect` checks the manifest and 
 
 `--patches all` requires every group, including older or version-sensitive fingerprints. The patcher checks package and method shapes rather than enforcing a version string. SIM options require a lowercase two-letter country, five or six digits and a 1–32 character ASCII carrier name using letters, digits, spaces, periods, underscores or hyphens.
 
+### Slim builds
+
+For a standalone APK, use `tiktok-patcher patch input.apk output.apk --slim`. Slim mode defaults to `--abi arm64-v8a`. Select `--abi armeabi-v7a` for a 32-bit input. The ABI option also works independently. The CLI refuses an architecture missing from an APK that already contains native libraries.
+
+For bundles, prune **before** merging. With Python 3.9+, Android SDK `aapt` on PATH, and a local APKEditor jar, run from the project root with a new output directory.
+
+```sh
+python tools/select_splits.py TikTok_48.0.4.apks splits --slim --abi arm64-v8a --dpi xxhdpi --languages vi,en
+java -Xmx4g -jar APKEditor.jar m -i splits -o merged.apk -clean-meta -extractNativeLibs true
+./target/release/tiktok-patcher patch merged.apk output.apk --slim --abi arm64-v8a
+```
+
+The workflow defaults to those options. The selector keeps install-time modules, declared dependencies, playback, search, fonts and native dependencies such as Pitaya and V8. Only reviewed features with explicit on-demand delivery are candidates for removal. Unavailable modules can disable camera effects, casting, mini-games, payments and other optional screens. Language and density selection applies only to separate configurations. Slim mode also removes two face models, mini-game assets and selected build metadata, and uses Deflate level 9 for DEX and eligible resources.
+
+All builds store native libraries with 16 KiB ZIP alignment and keep `resources.arsc` stored with 4-byte alignment. This can increase APK size substantially compared with older builds that retained compressed native libraries. The selector cannot establish runtime compatibility or guarantee startup. Test on a matching Android device.
+
 ### Runtime and signing
 
 - The CLI looks for `<root>/<rust-target>/release/libtiktok_core.so`. Set `--runtime <root>` to override `CARGO_TARGET_DIR` or its default `target`. It includes only matching ARM ABIs, or both for an APK without native libraries. Native patch groups drop unsupported ABI libraries from universal inputs. A selection limited to `login` and/or `seekbar` needs no runtime.

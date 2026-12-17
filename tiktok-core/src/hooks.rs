@@ -96,16 +96,21 @@ fn post(e: Env, name: Obj) -> Option<()> {
     if !name.to_bytes().is_ascii() {
         return None;
     }
-    let event = e.construct(
-        &name,
-        c"(ILjava/lang/String;Ljava/lang/String;Z)V",
-        &[
-            int(0),
-            e.string("")?,
-            e.string("long_press")?,
-            boolean(true),
-        ],
-    )?;
+    let source = e.string("")?;
+    let action = e.string("long_press")?;
+    let event = e
+        .construct(
+            &name,
+            c"(ZILjava/lang/String;Ljava/lang/String;)V",
+            &[boolean(true), int(0), source, action],
+        )
+        .or_else(|| {
+            e.construct(
+                &name,
+                c"(ILjava/lang/String;Ljava/lang/String;Z)V",
+                &[int(0), source, action, boolean(true)],
+            )
+        })?;
     e.call(
         event,
         c"post",
@@ -125,12 +130,34 @@ extern "system" fn Java_rust_H_follow(e: Env, _: Obj, list: Obj) {
     filter(e, list, true);
 }
 
+fn aweme_flag(e: Env, aweme: Obj, name: &CStr) -> bool {
+    // 48.0.4 moved these predicates to Kotlin extension functions.
+    let owner = match name.to_bytes() {
+        b"isLive" => Some(c"com/ss/android/ugc/aweme/feed/model/AwemeSaaSExtKt"),
+        b"isImage" | b"isPhotoMode" => Some(c"com/ss/android/ugc/aweme/feed/model/AwemeExtKt"),
+        _ => None,
+    };
+    owner
+        .and_then(|class| {
+            e.static_bool(
+                class,
+                name,
+                c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
+                &[obj(aweme)],
+            )
+        })
+        .or_else(|| e.bool(aweme, name, c"()Z", &[]))
+        .unwrap_or(false)
+}
+
 fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
-    let items = e.field(
-        list,
-        if following { c"mItems" } else { c"items" },
-        c"Ljava/util/List;",
-    )?;
+    let items = e.field(list, c"items", c"Ljava/util/List;").or_else(|| {
+        if following {
+            e.field(list, c"mItems", c"Ljava/util/List;")
+        } else {
+            None
+        }
+    })?;
     let iterator = e.call(items, c"iterator", c"()Ljava/util/Iterator;", &[])?;
     let rules = RUNTIME.get().map_or_else(
         || Filters {
@@ -159,7 +186,7 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
                 item
             };
             if rules.rejects(
-                |name| e.bool(aweme, name, c"()Z", &[]).unwrap_or(false),
+                |name| aweme_flag(e, aweme, name),
                 || {
                     let stats = e.call(
                         aweme,

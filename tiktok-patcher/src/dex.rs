@@ -3,6 +3,8 @@ use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 
 mod code;
+mod links;
+pub use links::Links;
 mod pool;
 mod write;
 use code::offsets;
@@ -241,14 +243,6 @@ impl<'a> Dex<'a> {
         let ty = self.ty(r.short()?)?;
         Ok(format!("{class}->{}:{ty}", self.string(r.int()?)?))
     }
-    pub fn find_field(&self, signature: &str) -> Result<u16> {
-        for i in 0..self.section(4).count {
-            if self.field(i as u16)? == signature {
-                return Ok(i as u16);
-            }
-        }
-        bail!("field {signature} not found")
-    }
     pub fn method_name(&self, id: u16) -> Result<&'a str> {
         let mut r = self.row(5, id.into())?;
         r.take(4)?;
@@ -271,7 +265,7 @@ impl<'a> Dex<'a> {
         };
         Ok((ret, args))
     }
-    fn signature(&self, id: u16) -> Result<(&'a str, &'a str, Vec<&'a str>, &'a str)> {
+    pub fn signature(&self, id: u16) -> Result<(&'a str, &'a str, Vec<&'a str>, &'a str)> {
         let mut r = self.row(5, id.into())?;
         let class = self.ty(r.short()?)?;
         let (ret, args) = self.proto(r.short()?)?;

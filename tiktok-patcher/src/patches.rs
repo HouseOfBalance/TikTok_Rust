@@ -3,6 +3,8 @@ use crate::dex::{Dex, Edit, Method};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod speed;
+
 const FEED_API: &str = "Lcom/ss/android/ugc/aweme/feed/api/FeedApi;";
 const FEED: &str = "Lcom/ss/android/ugc/aweme/feed/model/FeedItemList;";
 const FOLLOW: &str = "Lcom/ss/android/ugc/aweme/follow/presenter/FollowFeedList;";
@@ -35,7 +37,7 @@ pub struct Plan {
     groups: BTreeSet<&'static str>,
     hits: BTreeMap<&'static str, usize>,
     event: Option<String>,
-    speeds: Option<[String; 2]>,
+    speeds: Option<speed::Speed>,
     one_tap: bool,
 }
 
@@ -134,7 +136,9 @@ impl Plan {
         }
     }
 
-    // These event and multiplier classes are obfuscated and may reside in another DEX.
+    pub fn needs_discovery(&self) -> bool {
+        (self.has("speed") && self.speeds.is_none()) || (self.has("clear") && self.event.is_none())
+    }
     pub fn discover(&mut self, d: &Dex) -> Result<()> {
         d.visit(|m| {
             if self.has("clear")
@@ -150,21 +154,8 @@ impl Plan {
                 self.event = Some(event.into());
             }
             if self.has("speed") && m.class == PANEL && m.name == "onFeedSpeedSelectedEvent" {
-                let mut refs = vec![];
-                for &p in &m.offsets {
-                    if matches!(m.code[p] as u8, 0x71 | 0x77) {
-                        let sig = d.method(m.code[p + 1])?;
-                        if sig.ends_with("(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)F")
-                            && !refs.contains(&sig)
-                        {
-                            refs.push(sig);
-                        }
-                    }
-                }
-                self.speeds = Some(
-                    refs.try_into()
-                        .map_err(|_| anyhow::anyhow!("expected two speed helpers"))?,
-                );
+                ensure!(self.speeds.is_none(), "ambiguous panel speed handler");
+                self.speeds = Some(speed::Speed::resolve(d, m)?);
             }
             Ok(())
         })
@@ -172,7 +163,8 @@ impl Plan {
 
     pub fn edits(&mut self, d: &Dex) -> Result<Vec<Edit>> {
         let mut out = vec![];
-        let mut speed_candidates = BTreeMap::new();
+        let mut availability = None;
+        let mut speed_helpers = 0;
         // Precompute the few call references of interest once per DEX.
         let mut calls = BTreeMap::new();
         if self.has("sim") || self.has("share") {
@@ -288,12 +280,16 @@ impl Plan {
                     return Ok(());
                 }
             }
-            if self.has("speed") && m.params == [AWEME] {
-                let entry = speed_candidates.entry(m.class).or_insert((0, None));
+            // Obfuscated names here are fingerprints of actual definitions,
+            // restricted to the class providing the handler's speed value.
+            if m.access & 9 == 9
+                && m.params == [AWEME]
+                && self.speeds.as_ref().is_some_and(|s| s.owner == m.class)
+            {
                 match (m.name, m.ret) {
-                    ("LIZ", "Z") if m.access & 9 == 9 => entry.1 = Some(early(m, 1)?),
-                    ("LIZIZ", "F") => entry.0 |= 1,
-                    ("LIZJ", "F") => entry.0 |= 2,
+                    ("LIZ", "Z") => availability = Some(early(m, 1)?),
+                    ("LIZIZ", "F") => speed_helpers |= 1,
+                    ("LIZJ", "F") => speed_helpers |= 2,
                     _ => {}
                 }
             }
@@ -308,10 +304,20 @@ impl Plan {
                     Edit::insert(
                         m.id,
                         0,
-                        vec![0x174, 0, this, 0xc, 0x1071, 0, 0, 0xa, 0x1071, 0, 0],
+                        vec![
+                            0x100 | refs.getter_op,
+                            refs.getter,
+                            this,
+                            0xc,
+                            0x1071,
+                            refs.value,
+                            0,
+                            0xa,
+                            0x1071,
+                            0,
+                            0,
+                        ],
                     )
-                    .method(1, format!("{PANEL}->LIZLLL(){AWEME}"))
-                    .method(5, &refs[0])
                     .method(9, hook("speed(F)V")),
                 );
                 self.hit("speed");
@@ -335,7 +341,7 @@ impl Plan {
                 && m.params == [STRING]
                 && m.ret == "V"
             {
-                self.render(d, m, &mut out)?;
+                self.render(m, &mut out)?;
             }
             if self.has("feed") {
                 if let Some((name, target)) = feed_target(m) {
@@ -355,33 +361,42 @@ impl Plan {
             }
             self.instructions(d, m, &calls, &mut out)
         })?;
-        for e in speed_candidates
-            .into_values()
-            .filter(|v| v.0 == 3)
-            .filter_map(|v| v.1)
-        {
-            if !self.hits.contains_key("speedAvailable") {
-                out.push(e);
-                self.hit("speedAvailable");
-            }
+        if let (3, Some(edit)) = (speed_helpers, availability) {
+            out.push(edit);
+            self.hit("speedAvailable");
         }
         Ok(out)
     }
-    fn render(&mut self, d: &Dex, m: &Method, out: &mut Vec<Edit>) -> Result<()> {
+    fn render(&mut self, m: &Method, out: &mut Vec<Edit>) -> Result<()> {
         let this = m.regs - m.ins;
         ensure!(this > 0, "no local for render hook");
         let mut code = vec![];
         if self.has("speed") {
             ensure!(this >= 3, "render requires three local registers");
-            let field = d.find_field(&format!(
-                "{PANEL}->LLLLLLZ:Lcom/ss/android/ugc/aweme/feed/controller/I18nPlayerController;"
-            ))?;
+            let refs = self.speeds.as_ref().context("missing speed methods")?;
             code.extend([
-                0x174, 0, this, 0xc, // current Aweme
-                0x71, 0, 0, 0x10a, // saved speed
-                0x1071, 0, 0, 0x20a, 0x21c8, // multiply by current multiplier
-                0x08, this, 0x54, field, // move-object/from16 and iget-object
-                0x38, 5, 0x206e, 0, 0x10, // skip a null controller
+                0x100 | refs.getter_op,
+                refs.getter,
+                this,
+                0xc, // current Aweme
+                0x71,
+                0,
+                0,
+                0x10a, // saved speed
+                0x1071,
+                refs.multiplier,
+                0,
+                0x20a,
+                0x21c8, // multiply by current multiplier
+                0x08,
+                this,
+                0x54,
+                refs.controller, // move-object/from16 and iget-object
+                0x38,
+                5,
+                0x200 | refs.setter_op,
+                refs.setter,
+                0, // skip a null controller
             ]);
         }
         let i = code.len();
@@ -390,15 +405,7 @@ impl Plan {
         }
         let mut edit = Edit::insert(m.id, 0, code);
         if self.has("speed") {
-            let refs = self.speeds.as_ref().context("missing speed methods")?;
-            edit = edit
-                .method(1, format!("{PANEL}->LIZLLL(){AWEME}"))
-                .method(5, hook("getSpeed()F"))
-                .method(9, &refs[1])
-                .method(
-                    20,
-                    "Lcom/ss/android/ugc/aweme/feed/controller/PlayerController;->LIZ(F)V",
-                );
+            edit = edit.method(5, hook("getSpeed()F"));
             self.hit("renderSpeed");
         }
         if self.has("clear") {

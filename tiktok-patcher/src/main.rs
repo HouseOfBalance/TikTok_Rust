@@ -13,6 +13,8 @@ const HELP: &str = "tiktok-patcher inspect INPUT.apk [OPTIONS]
 tiktok-patcher patch INPUT.apk OUTPUT.apk [OPTIONS]
 
   --patches LIST    Comma-separated selection, or all
+  --slim            Trim optional assets, use Deflate 9 and default to arm64-v8a
+  --abi ABI         Keep one ABI (arm64-v8a or armeabi-v7a)
   --runtime PATH    Cargo target directory with Android builds (default target)
   --key PATH        Persistent raw P-256 key (created if missing)
   --sim ISO MCCMNC NAME  Include SIM patch, e.g. --sim us 310160 T-Mobile
@@ -39,12 +41,16 @@ fn main() -> Result<()> {
         PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()));
     let mut key = None;
     let mut sim = None;
+    let mut slim = false;
+    let mut abi = None;
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
                 .with_context(|| format!("missing value for {flag}"))
         };
         match flag.as_str() {
+            "--slim" => slim = true,
+            "--abi" => abi = Some(value()?),
             "--patches" => groups = value()?,
             "--runtime" => root = PathBuf::from(value()?),
             "--key" => key = Some(PathBuf::from(value()?)),
@@ -93,5 +99,14 @@ fn main() -> Result<()> {
     let key = key
         .or_else(|| env::home_dir().map(|p| p.join(".tiktok-rust/signing.key")))
         .context("specify --key")?;
-    apk::run(&input, dest.as_deref(), &mut plan, &root, &config, &key)
+    let layout = apk::Layout::new(slim, abi.as_deref())?;
+    apk::run(
+        &input,
+        dest.as_deref(),
+        &mut plan,
+        &root,
+        &config,
+        &key,
+        layout,
+    )
 }

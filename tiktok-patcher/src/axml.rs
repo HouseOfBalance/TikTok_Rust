@@ -303,10 +303,7 @@ mod tests {
 
     #[test]
     fn metadata_is_replaced_in_place() {
-        for (pkg, wp) in [
-            (PACKAGES[0], WALLPAPERS[0]),
-            (PACKAGES[1], WALLPAPERS[1]),
-        ] {
+        for (pkg, wp) in [(PACKAGES[0], WALLPAPERS[0]), (PACKAGES[1], WALLPAPERS[1])] {
             let mut d = fixture_for(pkg, wp);
             let n = d.len();
             let first = 8 + u32_at(&d, 12).unwrap() as usize + 56 + 36;

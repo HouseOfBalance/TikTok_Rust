@@ -128,19 +128,20 @@ def sources(root):
         public void onClearModeEvent(ClearEvent ev) { System.out.println(ev.enabled); }
     """)
     java(aw + "feed.controller.PlayerController",
-         "public void LIZ(float speed) { System.out.println(speed); }")
+         "public void applyRate(float speed) { System.out.println(speed); }")
     java(aw + "feed.controller.I18nPlayerController", base="extends PlayerController")
     java(aw + "feed.panel.BaseListFragmentPanel", """
-        public I18nPlayerController LLLLLLZ = new I18nPlayerController();
-        public Aweme LIZLLL() { return new Aweme(); }
+        public I18nPlayerController player = new I18nPlayerController();
+        public Aweme LJI() { return new Aweme(); }
+        public Aweme mJ() { return null; }
         public final String e7(boolean x) { return x ? "homepage" : "follow"; }
         public void onRenderFirstFrame(String from) {
             android.util.Log.d("fixture", from);
             System.out.println(new ClearEvent(1, from, "test", false).post());
         }
         public void onFeedSpeedSelectedEvent(Object evt) {
-            Aweme a = LIZLLL();
-            LLLLLLZ.LIZ(Speed.LIZIZ(a) * Speed.LIZJ(a));
+            Aweme a = LJI();
+            player.applyRate(Speed.LIZIZ(a) * Speed.LIZJ(a));
         }
     """)
 

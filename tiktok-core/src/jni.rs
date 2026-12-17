@@ -148,6 +148,24 @@ impl Env {
     instance_call!(float, CallFloatMethodA, f32);
     instance_call!(nullable, CallObjectMethodA, Obj);
 
+    pub fn static_bool(self, owner: &CStr, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<bool> {
+        let class = self.class(owner)?;
+        let method = self.reference(jni!(
+            self,
+            GetStaticMethodID,
+            class,
+            name.as_ptr(),
+            sig.as_ptr()
+        ))?;
+        self.checked(jni!(
+            self,
+            CallStaticBooleanMethodA,
+            class,
+            method,
+            args.as_ptr()
+        ))
+    }
+
     pub fn call(self, receiver: Obj, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<Obj> {
         self.nullable(receiver, name, sig, args)
             .filter(|o| !o.is_null())
