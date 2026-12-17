@@ -294,6 +294,56 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
     })
 }
 
+const GMS_PKG: &str = "app.revanced.android.gms";
+const GMS_SIGN_IN: &str = "com.google.android.gms.auth.GOOGLE_SIGN_IN";
+
+pub(crate) fn rewrite_gms_action(action: &str) -> Option<String> {
+    action
+        .strip_prefix("com.google.android.gms.")
+        .map(|suffix| format!("{GMS_PKG}.{suffix}"))
+}
+
+fn resolve_gms_intent(e: Env, manager: Obj, intent: Obj) -> bool {
+    if e.call(
+        intent,
+        c"resolveActivity",
+        c"(Landroid/content/pm/PackageManager;)Landroid/content/ComponentName;",
+        &[obj(manager)],
+    )
+    .is_some()
+    {
+        return true;
+    }
+    // ReVanced GmsCore renames com.google.android.gms.* actions to app.revanced.android.gms.*.
+    let Some(rewritten) = e
+        .call(intent, c"getAction", c"()Ljava/lang/String;", &[])
+        .and_then(|s| e.read(s))
+        .and_then(|a| rewrite_gms_action(&a))
+    else {
+        return false;
+    };
+    let Some(arg) = e.string(&rewritten) else {
+        return false;
+    };
+    if e.call(
+        intent,
+        c"setAction",
+        c"(Ljava/lang/String;)Landroid/content/Intent;",
+        &[arg],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    e.call(
+        intent,
+        c"resolveActivity",
+        c"(Landroid/content/pm/PackageManager;)Landroid/content/ComponentName;",
+        &[obj(manager)],
+    )
+    .is_some()
+}
+
 #[no_mangle]
 extern "system" fn Java_rust_H_hasGms(e: Env, _: Obj) -> bool {
     let mut found = false;
@@ -305,13 +355,18 @@ extern "system" fn Java_rust_H_hasGms(e: Env, _: Obj) -> bool {
             c"()Landroid/content/pm/PackageManager;",
             &[],
         )?;
-        let info = e.call(
-            manager,
-            c"getPackageInfo",
-            c"(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
-            &[e.string("app.revanced.android.gms")?, int(0)],
-        );
-        found = info.is_some();
+        let intent = e.construct(
+            c"android/content/Intent",
+            c"(Ljava/lang/String;)V",
+            &[e.string(GMS_SIGN_IN)?],
+        )?;
+        e.call(
+            intent,
+            c"setPackage",
+            c"(Ljava/lang/String;)Landroid/content/Intent;",
+            &[e.string(GMS_PKG)?],
+        )?;
+        found = resolve_gms_intent(e, manager, intent);
         Some(())
     });
     found
@@ -342,7 +397,7 @@ fn redirect(e: Env, class: Obj, intent: Obj) -> Option<Obj> {
         copy,
         c"setPackage",
         c"(Ljava/lang/String;)Landroid/content/Intent;",
-        &[e.string("app.revanced.android.gms")?],
+        &[e.string(GMS_PKG)?],
     )?;
     let manager = e.call(
         app,
@@ -350,12 +405,9 @@ fn redirect(e: Env, class: Obj, intent: Obj) -> Option<Obj> {
         c"()Landroid/content/pm/PackageManager;",
         &[],
     )?;
-    e.call(
-        copy,
-        c"resolveActivity",
-        c"(Landroid/content/pm/PackageManager;)Landroid/content/ComponentName;",
-        &[obj(manager)],
-    )?;
+    if !resolve_gms_intent(e, manager, copy) {
+        return None;
+    }
     let mut config = e.nullable(intent, c"getExtras", c"()Landroid/os/Bundle;", &[])?;
     if !config.is_null() {
         let bundle = e.class(c"android/os/Bundle")?;

@@ -138,3 +138,19 @@ fn paths_are_relative_to_public_media_directories() {
         assert!(!valid_path(bad));
     }
 }
+
+#[test]
+fn rewrites_gms_actions_for_revanced() {
+    assert_eq!(
+        hooks::rewrite_gms_action("com.google.android.gms.auth.GOOGLE_SIGN_IN").as_deref(),
+        Some("app.revanced.android.gms.auth.GOOGLE_SIGN_IN")
+    );
+    assert_eq!(
+        hooks::rewrite_gms_action("app.revanced.android.gms.auth.GOOGLE_SIGN_IN"),
+        None
+    );
+    assert_eq!(
+        hooks::rewrite_gms_action("android.intent.action.VIEW"),
+        None
+    );
+}

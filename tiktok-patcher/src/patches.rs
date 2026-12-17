@@ -13,6 +13,8 @@ const STRING: &str = "Ljava/lang/String;";
 const CONTEXT: &str = "Landroid/content/Context;";
 const PANEL: &str = "Lcom/ss/android/ugc/aweme/feed/panel/BaseListFragmentPanel;";
 const GOOGLE: &str = "Lcom/bytedance/lobby/google/GoogleAuth;";
+const CRED_MGR: &str = "Lcom/ss/android/ugc/aweme/account/login/passkey/CredentialManagerService;";
+const GMS_AVAIL: &str = "Lcom/google/android/gms/common/GoogleApiAvailability;->getInstance()Lcom/google/android/gms/common/GoogleApiAvailability;";
 const INTENT: &str = "Landroid/content/Intent;";
 const VIEW: &str = "Landroid/view/View;";
 const PUT:&str="Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;";
@@ -40,6 +42,7 @@ pub struct Plan {
     hits: BTreeMap<&'static str, usize>,
     speeds: Option<speed::Speed>,
     one_tap: bool,
+    cred_mgr: bool,
 }
 
 fn feed_target(m: &Method) -> Option<(&'static str, &'static str)> {
@@ -93,6 +96,7 @@ impl Plan {
             hits: BTreeMap::new(),
             speeds: None,
             one_tap: false,
+            cred_mgr: false,
         })
     }
     pub fn has(&self, name: &str) -> bool {
@@ -120,6 +124,13 @@ impl Plan {
         }
         if self.one_tap && !self.hits.contains_key("oneTap") {
             missing.push("oneTap");
+        }
+        if self.cred_mgr {
+            for t in ["credGms", "credOneTap"] {
+                if !self.hits.contains_key(t) {
+                    missing.push(t);
+                }
+            }
         }
         ensure!(
             missing.is_empty(),
@@ -260,6 +271,7 @@ impl Plan {
             if self.has("google") {
                 let tap = m.class == "Lcom/bytedance/lobby/google/GoogleOneTapAuth;";
                 self.one_tap |= tap;
+                self.cred_mgr |= m.class == CRED_MGR;
                 if (m.class == GOOGLE || tap)
                     && m.access & 17 == 17
                     && m.ret == "Z"
@@ -476,6 +488,10 @@ impl Plan {
         let c = &m.code;
         let mut download = 0;
         let mut sign_in = false;
+        let check_cred =
+            self.has("google") && m.class == CRED_MGR && m.ret == "Z" && m.params.is_empty();
+        let mut cred_gms = false;
+        let mut cred_google = false;
         let mut last_text = None;
         for (i, &pc) in m.offsets.iter().enumerate() {
             let op = c[pc] as u8;
@@ -492,9 +508,16 @@ impl Plan {
                     "/Camera/" => download |= 4,
                     "video/mp4" => download |= 8,
                     "getSignInIntent" => sign_in = true,
+                    "google" if check_cred => cred_google = true,
                     "android.intent.extra.TEXT" => last_text = Some((i, c[pc] >> 8)),
                     _ => {}
                 }
+            }
+            if check_cred
+                && matches!(op, 0x6e..=0x72 | 0x74..=0x78)
+                && d.method(c[pc + 1])? == GMS_AVAIL
+            {
+                cred_gms = true;
             }
             if !matches!(op, 0x6e | 0x74) || put_extra != Some(c[pc + 1]) {
                 continue;
@@ -522,6 +545,16 @@ impl Plan {
                     .method(1, hook("sanitize(Ljava/lang/String;)Ljava/lang/String;")),
             );
             self.hit("sanitize");
+        }
+        if cred_gms {
+            out.push(early(m, 0)?);
+            self.hit("credGms");
+            return Ok(());
+        }
+        if cred_google {
+            out.push(early(m, 0)?);
+            self.hit("credOneTap");
+            return Ok(());
         }
         if self.has("google") && sign_in && m.class == GOOGLE && m.access & 9 == 9 && m.ret == "V" {
             for &p in &m.offsets {
