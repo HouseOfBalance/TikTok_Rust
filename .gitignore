@@ -1,0 +1,12 @@
+/target/
+*.apk
+*.apks
+*.key
+*.so
+*.idsig
+*.jks
+*.keystore
+*.dex
+*.tmp
+.idea/
+.vscode/

@@ -1,0 +1,15 @@
+[package]
+name = "tiktok-patcher"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[dependencies]
+anyhow = "1"
+adler2 = "2"
+sha1 = "0.10"
+sha2 = { version = "0.10", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "alloc"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+zip = { version = "2.4", default-features = false, features = ["deflate-flate2","flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
