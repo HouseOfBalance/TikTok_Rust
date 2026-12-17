@@ -1,16 +1,19 @@
 //! Binary XML. Borrow pool entries and defer writes until the full shape is checked.
 use anyhow::{ensure, Context, Result};
 
-const PACKAGE: &str = "com.zhiliaoapp.musically";
+const PACKAGES: [&str; 2] = ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"];
 const SCREEN: &str = "google_analytics_automatic_screen_reporting_enabled";
 const CAST: &str = "com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME";
 const PROVIDER: &str = "com.ss.chromecast.source.impl.CastOptionsProvider";
-const WALLPAPER: &str = "com.zhiliao.musically.livewallpaper";
-const REPLACEMENTS: [(&str, &str); 4] = [
+const WALLPAPERS: [&str; 2] = [
+    "com.zhiliao.musically.livewallpaper",
+    "com.ss.android.ugc.tiktok.livewallpaper",
+];
+const MICROG_PKG: &str = "app.revanced.android.gms";
+const FIXED_REPLACEMENTS: [(&str, &str); 3] = [
     (SCREEN, "app.revanced.android.gms.SPOOFED_PACKAGE_NAME"),
     (CAST, "app.revanced.android.gms.SPOOFED_PACKAGE_SIGNATURE"),
     (PROVIDER, "d79f7cb8509a5e7e71c4f2afcfb75ea8c87177ca"),
-    (WALLPAPER, "app.revanced.android.gms"),
 ];
 
 fn u32_at(d: &[u8], p: usize) -> Result<u32> {
@@ -166,33 +169,46 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<()> {
     }
     let pkg = package.context("missing manifest package")?;
     ensure!(
-        stack.is_empty() && pool.is(pkg, PACKAGE)?,
-        "expected {PACKAGE}"
+        stack.is_empty() && (pool.is(pkg, PACKAGES[0])? || pool.is(pkg, PACKAGES[1])?),
+        "expected TikTok package ({} or {})",
+        PACKAGES[0],
+        PACKAGES[1]
     );
     if !google {
         return Ok(());
     }
     ensure!(
-        values.len() == 2 && cast,
-        "expected two analytics entries and Cast options"
+        !values.is_empty() && cast,
+        "expected analytics entry and Cast options"
     );
     let utf8 = pool.utf8;
-    let mut offsets = [0; 4];
-    for (i, (key, val)) in REPLACEMENTS.iter().enumerate() {
+    let wallpaper_id = pool
+        .find(WALLPAPERS[0])
+        .or_else(|_| pool.find(WALLPAPERS[1]))?;
+    let mut edits = [(0usize, ""); 4];
+    for (i, (key, val)) in FIXED_REPLACEMENTS.iter().enumerate() {
         let (off, s) = pool.entry(pool.find(key)?)?;
         ensure!(
             val.len() <= key.len()
                 && off + 2 + s.len() + if utf8 { 1 } else { 2 } <= pool.buf.len(),
             "no space for metadata"
         );
-        offsets[i] = off;
+        edits[i] = (off, *val);
     }
+    let (wp_off, wp_s) = pool.entry(wallpaper_id)?;
+    let wp_chars = if utf8 { wp_s.len() } else { wp_s.len() / 2 };
+    ensure!(
+        MICROG_PKG.len() <= wp_chars
+            && wp_off + 2 + wp_s.len() + if utf8 { 1 } else { 2 } <= pool.buf.len(),
+        "no space for metadata"
+    );
+    edits[3] = (wp_off, MICROG_PKG);
     for p in values {
         d[p + 8..p + 12].copy_from_slice(&pkg.to_le_bytes());
         d[p + 15] = 3;
         d[p + 16..p + 20].copy_from_slice(&pkg.to_le_bytes());
     }
-    for (off, (_, val)) in offsets.into_iter().zip(REPLACEMENTS) {
+    for (off, val) in edits {
         // All four names and replacements are short ASCII.
         d[off] = val.len() as u8;
         d[off + 1] = if utf8 { val.len() as u8 } else { 0 };
@@ -215,11 +231,11 @@ mod tests {
         data[at..at + 4].copy_from_slice(&v.to_le_bytes());
     }
 
-    fn fixture() -> Vec<u8> {
+    fn fixture_for(pkg: &str, wallpaper: &str) -> Vec<u8> {
         let strings = [
             "manifest",
             "package",
-            PACKAGE,
+            pkg,
             "application",
             "meta-data",
             "name",
@@ -227,7 +243,7 @@ mod tests {
             SCREEN,
             CAST,
             PROVIDER,
-            WALLPAPER,
+            wallpaper,
         ];
         let mut data = vec![0; 36 + 4 * strings.len()];
         let base = data.len();
@@ -281,19 +297,29 @@ mod tests {
         data
     }
 
+    fn fixture() -> Vec<u8> {
+        fixture_for(PACKAGES[0], WALLPAPERS[0])
+    }
+
     #[test]
     fn metadata_is_replaced_in_place() {
-        let mut d = fixture();
-        let n = d.len();
-        let first = 8 + u32_at(&d, 12).unwrap() as usize + 56 + 36;
-        patch(&mut d, true).unwrap();
-        assert_eq!(d.len(), n);
-        for p in [first, first + 100] {
-            assert_eq!(u32_at(&d, p + 64).unwrap(), 2);
-            assert_eq!(u32_at(&d, p + 72).unwrap(), 2);
-        }
-        for (_, v) in REPLACEMENTS {
-            assert!(Pool::parse(&d).unwrap().find(v).is_ok());
+        for (pkg, wp) in [
+            (PACKAGES[0], WALLPAPERS[0]),
+            (PACKAGES[1], WALLPAPERS[1]),
+        ] {
+            let mut d = fixture_for(pkg, wp);
+            let n = d.len();
+            let first = 8 + u32_at(&d, 12).unwrap() as usize + 56 + 36;
+            patch(&mut d, true).unwrap();
+            assert_eq!(d.len(), n);
+            for p in [first, first + 100] {
+                assert_eq!(u32_at(&d, p + 64).unwrap(), 2);
+                assert_eq!(u32_at(&d, p + 72).unwrap(), 2);
+            }
+            for (_, v) in FIXED_REPLACEMENTS {
+                assert!(Pool::parse(&d).unwrap().find(v).is_ok());
+            }
+            assert!(Pool::parse(&d).unwrap().find(MICROG_PKG).is_ok());
         }
     }
 
