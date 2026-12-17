@@ -1,0 +1,130 @@
+name: Build Patched TikTok APK & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Direct download URL to standalone TikTok APK (or leave empty to use repo variable TIKTOK_APK_URL)"
+        required: false
+        type: string
+      release_tag:
+        description: "Release tag (leave empty for auto tag, e.g. v2026.12.17-1)"
+        required: false
+        type: string
+      patches:
+        description: "Comma-separated patches or 'all'"
+        required: false
+        default: "feed,downloads,login,google,speed,share,settings"
+        type: string
+      sim:
+        description: "Optional SIM spoof: ISO MCCMNC NAME (e.g. 'us 310160 T-Mobile')"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build tiktok-patcher (Linux host)
+        run: cargo build --release --locked -p tiktok-patcher
+
+      - name: Build tiktok-core (Android ARM64 & ARMv7)
+        run: |
+          set -euo pipefail
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] && [ -d "${ANDROID_HOME:-}/ndk" ]; then
+            NDK_DIR="$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$BIN/aarch64-linux-android24-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$BIN/armv7a-linux-androideabi24-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --locked --release -p tiktok-core \
+            --target aarch64-linux-android \
+            --target armv7-linux-androideabi
+
+      - name: Download input TikTok APK
+        env:
+          INPUT_URL: ${{ inputs.apk_url }}
+          FALLBACK_URL: ${{ vars.TIKTOK_APK_URL }}
+        run: |
+          set -euo pipefail
+          URL="${INPUT_URL:-$FALLBACK_URL}"
+          if [ -z "$URL" ]; then
+            echo "Provide 'apk_url' input or set repository variable TIKTOK_APK_URL." >&2
+            exit 1
+          fi
+          curl -fSL --retry 3 -A "Mozilla/5.0" "$URL" -o input.apk
+          # Verify downloaded file is a valid ZIP/APK (starts with PK\x03\x04)
+          if [ "$(head -c 4 input.apk | od -An -tx1 | tr -d ' \n')" != "504b0304" ]; then
+            echo "Downloaded file is not a valid APK/ZIP (check if URL returned an HTML page)." >&2
+            exit 1
+          fi
+
+      - name: Patch and sign APK
+        env:
+          PATCHES: ${{ inputs.patches }}
+          SIM_OPT: ${{ inputs.sim }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          TAG="${TAG_INPUT:-v$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}}"
+          OUT_APK="TikTok_Rust-${TAG}.apk"
+
+          if [ -n "$SIGNING_KEY_B64" ]; then
+            printf '%s' "$SIGNING_KEY_B64" | base64 -d > signing.key
+          fi
+
+          ARGS=(--patches "$PATCHES" --key signing.key)
+          if [ -n "$SIM_OPT" ]; then
+            # Split into ISO, MCCMNC, and carrier NAME (allowing spaces in NAME)
+            read -r SIM_ISO SIM_MCCMNC SIM_NAME <<< "$SIM_OPT"
+            if [ -z "${SIM_ISO:-}" ] || [ -z "${SIM_MCCMNC:-}" ] || [ -z "${SIM_NAME:-}" ]; then
+              echo "Invalid sim input. Expected: ISO MCCMNC NAME (e.g. 'us 310160 T-Mobile')" >&2
+              exit 1
+            fi
+            ARGS+=(--sim "$SIM_ISO" "$SIM_MCCMNC" "$SIM_NAME")
+          fi
+
+          ./target/release/tiktok-patcher inspect input.apk "${ARGS[@]}"
+          ./target/release/tiktok-patcher patch input.apk "$OUT_APK" "${ARGS[@]}"
+          sha256sum "$OUT_APK" > SHA256SUMS.txt
+
+          {
+            echo "TAG=$TAG"
+            echo "OUT_APK=$OUT_APK"
+          } >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCHES: ${{ inputs.patches }}
+          SIM_OPT: ${{ inputs.sim }}
+        run: |
+          set -euo pipefail
+          SHA256="$(awk '{print $1}' SHA256SUMS.txt)"
+          SIM_DISPLAY="${SIM_OPT:-disabled}"
+          NOTES=$(printf 'Patched TikTok APK built by `TikTok_Rust` (`%s`).\n\n- **Patches:** `%s`\n- **SIM spoof:** `%s`\n- **SHA-256:** `%s`\n' \
+            "${GITHUB_SHA::7}" "$PATCHES" "$SIM_DISPLAY" "$SHA256")
+          gh release create "$TAG" "$OUT_APK" SHA256SUMS.txt \
+            --title "TikTok_Rust $TAG" \
+            --notes "$NOTES"
