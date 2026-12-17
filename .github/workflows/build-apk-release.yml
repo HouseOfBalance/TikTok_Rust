@@ -4,11 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "Direct download URL to standalone TikTok APK (or leave empty to use repo variable TIKTOK_APK_URL)"
+        description: "Direct download URL to standalone TikTok .apk or .apks/.xapk bundle (optional if source_release_tag or TIKTOK_APK_URL is set)"
+        required: false
+        type: string
+      source_release_tag:
+        description: "Optional GitHub Release tag (can be draft) containing an input .apk/.apks/.xapk asset"
         required: false
         type: string
       release_tag:
-        description: "Release tag (leave empty for auto tag, e.g. v2026.12.17-1)"
+        description: "Output release tag (leave empty for auto tag, e.g. v2026.12.17-1)"
         required: false
         type: string
       patches:
@@ -61,23 +65,54 @@ jobs:
             --target aarch64-linux-android \
             --target armv7-linux-androideabi
 
-      - name: Download input TikTok APK
+      - name: Download & prepare input TikTok APK
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_URL: ${{ inputs.apk_url }}
           FALLBACK_URL: ${{ vars.TIKTOK_APK_URL }}
+          SRC_TAG: ${{ inputs.source_release_tag }}
         run: |
           set -euo pipefail
-          URL="${INPUT_URL:-$FALLBACK_URL}"
-          if [ -z "$URL" ]; then
-            echo "Provide 'apk_url' input or set repository variable TIKTOK_APK_URL." >&2
-            exit 1
+          if [ -n "$SRC_TAG" ]; then
+            mkdir -p src_asset
+            gh release download "$SRC_TAG" --dir src_asset
+            RAW_FILE="$(find src_asset -maxdepth 1 -type f \( -name '*.apk' -o -name '*.apks' -o -name '*.xapk' \) | head -n 1)"
+            if [ -z "$RAW_FILE" ]; then
+              echo "No .apk/.apks/.xapk asset found in release '$SRC_TAG'." >&2
+              exit 1
+            fi
+            mv "$RAW_FILE" input_raw.zip
+          else
+            URL="${INPUT_URL:-$FALLBACK_URL}"
+            if [ -z "$URL" ]; then
+              echo "Provide 'apk_url', 'source_release_tag', or set repository variable TIKTOK_APK_URL." >&2
+              exit 1
+            fi
+            curl -fSL --retry 3 -A "Mozilla/5.0" "$URL" -o input_raw.zip
           fi
-          curl -fSL --retry 3 -A "Mozilla/5.0" "$URL" -o input.apk
+
           # Verify downloaded file is a valid ZIP/APK (starts with PK\x03\x04)
-          if [ "$(head -c 4 input.apk | od -An -tx1 | tr -d ' \n')" != "504b0304" ]; then
+          if [ "$(head -c 4 input_raw.zip | od -An -tx1 | tr -d ' \n')" != "504b0304" ]; then
             echo "Downloaded file is not a valid APK/ZIP (check if URL returned an HTML page)." >&2
             exit 1
           fi
+
+          # Detect split bundle (.apks/.xapk containing base.apk) vs standalone APK
+          if unzip -Z1 input_raw.zip | grep -qx 'base\.apk'; then
+            echo "Detected split APK bundle; merging with APKEditor..."
+            mkdir -p splits
+            unzip -q input_raw.zip '*.apk' -d splits
+            rm -f input_raw.zip
+            curl -fSL --retry 3 \
+              "https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar" \
+              -o APKEditor.jar
+            java -Xmx4g -jar APKEditor.jar m -i splits -o input.apk \
+              -clean-meta -extractNativeLibs true
+            rm -rf splits APKEditor.jar
+          else
+            mv input_raw.zip input.apk
+          fi
+          ls -lh input.apk
 
       - name: Patch and sign APK
         env:
@@ -96,7 +131,6 @@ jobs:
 
           ARGS=(--patches "$PATCHES" --key signing.key)
           if [ -n "$SIM_OPT" ]; then
-            # Split into ISO, MCCMNC, and carrier NAME (allowing spaces in NAME)
             read -r SIM_ISO SIM_MCCMNC SIM_NAME <<< "$SIM_OPT"
             if [ -z "${SIM_ISO:-}" ] || [ -z "${SIM_MCCMNC:-}" ] || [ -z "${SIM_NAME:-}" ]; then
               echo "Invalid sim input. Expected: ISO MCCMNC NAME (e.g. 'us 310160 T-Mobile')" >&2
