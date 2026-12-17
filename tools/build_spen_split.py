@@ -77,14 +77,9 @@ def build_split(aapt: str, aapt2: str, android_jar: Path, base_apk: Path, out_ap
     android:isFeatureSplit="true"
     split="spen_remote">
     <application>
-        <activity android:name="com.ss.android.ugc.aweme.main.MainActivity">
-            <intent-filter>
-                <action android:name="com.samsung.android.support.REMOTE_ACTION" />
-            </intent-filter>
-            <meta-data
-                android:name="com.samsung.android.support.REMOTE_ACTION"
-                android:resource="@xml/tiktok_rust_spen_actions" />
-        </activity>
+        <meta-data
+            android:name="tiktok.rust.spen.ref"
+            android:resource="@xml/tiktok_rust_spen_actions" />
     </application>
 </manifest>
 """,
@@ -120,6 +115,7 @@ def verify_merged(aapt: str, merged_apk: Path) -> None:
         r'A:\s+android:name\([^)]+\)="com\.ss\.android\.ugc\.aweme\.main\.MainActivity"', xml
     )
     remote = re.findall(r'"com\.samsung\.android\.support\.REMOTE_ACTION"', xml)
+    temp = re.findall(r'"tiktok\.rust\.spen\.ref"', xml)
     if len(activities) != 1:
         raise RuntimeError(
             f"Expected exactly 1 MainActivity entry after merge, found {len(activities)}"
@@ -128,6 +124,8 @@ def verify_merged(aapt: str, merged_apk: Path) -> None:
         raise RuntimeError(
             f"Expected REMOTE_ACTION intent-filter + meta-data after merge, found {len(remote)}"
         )
+    if temp:
+        raise RuntimeError("Temporary tiktok.rust.spen.ref metadata was not removed")
     print("Verified Samsung REMOTE_ACTION merged cleanly into MainActivity.")
 
 

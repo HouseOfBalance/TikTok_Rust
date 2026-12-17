@@ -141,12 +141,12 @@ jobs:
               -o APKEditor.jar
             java -Xmx4g -jar APKEditor.jar m -i splits -o input.apk \
               -clean-meta -extractNativeLibs true
-            if ! python3 tools/build_spen_split.py verify --aapt "$TOOLS/aapt" --apk input.apk; then
-              echo "Fallback: APKEditor did not merge MainActivity REMOTE_ACTION cleanly; re-merging without split_spen_remote.apk"
-              rm -f splits/split_spen_remote.apk input.apk
-              java -Xmx4g -jar APKEditor.jar m -i splits -o input.apk \
-                -clean-meta -extractNativeLibs true
-            fi
+            unzip -q -o input.apk AndroidManifest.xml
+            javac -cp APKEditor.jar tools/InjectSpenRemote.java
+            java -cp APKEditor.jar:tools InjectSpenRemote AndroidManifest.xml
+            zip -q -0 input.apk AndroidManifest.xml
+            rm -f AndroidManifest.xml tools/InjectSpenRemote.class
+            python3 tools/build_spen_split.py verify --aapt "$TOOLS/aapt" --apk input.apk
             rm -rf splits APKEditor.jar
           else
             mv input_raw.zip input.apk
