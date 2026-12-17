@@ -40,38 +40,33 @@ cargo build --locked --release -p tiktok-core --target aarch64-linux-android --t
 
 ## Patch a local APK
 
-Use a complete standalone APK you have permission to modify. A split set, an app bundle and a base APK missing its required splits are unsuitable. The CLI also accepts the original repository's reduced Manager layout. It reads the full DEX files under `assets/revanced/dex/` and discards the visible subset.
+Use a complete standalone APK you have permission to modify. A split set, an app bundle and a base APK missing its required splits are unsuitable.
 
 ```sh
 ./target/release/tiktok-patcher inspect input.apk
-./target/release/tiktok-patcher patch input.apk patched.apk
-./target/release/tiktok-patcher patch input.apk custom.apk --patches feed,downloads,share
-./target/release/tiktok-patcher patch input.apk sim.apk --sim us 310160 T-Mobile
-./target/release/tiktok-patcher inspect input.apk --patches all
+./target/release/tiktok-patcher patch input.apk patched.apk --slim
+./target/release/tiktok-patcher patch input.apk custom.apk --patches feed,downloads,share --slim
 ```
 
-On Windows add `.exe` to the executable name. `inspect` checks the manifest and reports selected fingerprints without producing output. Only `patch` exercises the writer, loads native payloads and signs the APK. A missing required fingerprint fails the selected group. Choose an explicit comma-separated list to limit the changes. Output must be a new file.
+On Windows add `.exe` to the executable name. `inspect` checks the manifest and reports selected fingerprints without producing output. Only `patch` exercises the writer, loads native payloads and signs the APK. A missing required fingerprint fails the selected group. Output must be a new file.
 
 | Patch | Default | Effect |
 | --- | --- | --- |
-| `feed` | Yes | Filters feed and following lists. Ads and promotional music are hidden by default. Live, Shop, Story, photo posts and inclusive like/view ranges are configurable. |
+| `feed` | Yes | Filters feed and following lists using cached in-memory settings. Ads and promotional music are hidden by default. Live, Shop, Story, photo posts and inclusive like/view ranges are configurable (Shop stays visible by default for ordering). |
 | `downloads` | Yes | Changes sharing restrictions, watermark preference and download directory. Defaults to `DCIM/TikTok`. |
-| `settings` | Yes | Adds **TikTok Rust settings** to the root settings view. Tap **Save settings** to persist edits. Included automatically by feed and downloads. |
-| `share` | Yes | Removes query strings from web URLs in shared text, preserving fragments. This also removes functional query parameters. |
+| `settings` | Yes | Adds **TikTok Rust settings** to the root settings view. Tap **Save settings** to persist and refresh cached settings. Included automatically by feed and downloads. |
+| `share` | Yes | Removes query strings from web URLs in shared text, preserving fragments. |
 | `speed` | Yes | Enables speed controls and restores the saved speed with the current multiplier. |
 | `login` | Yes | Disables the two client-side forced-login checks. Server-side account requirements still apply. |
-| `google` | Yes | Edits binary manifest metadata and redirects sign-in when [ReVanced GmsCore](https://github.com/ReVanced/GmsCore) can resolve the intent. Requires the expected analytics and Cast metadata. |
-| `sim` | No | Overrides SIM and network country, operator code and name after context initialization. Defaults to `us`, `310160`, `T-Mobile`. `--sim ISO MCCMNC NAME` enables this patch. |
-| `clear` | No | Remembers clear mode and posts a clear event on first frame. The source declares this patch for 36.5.4. |
-| `seekbar` | No | Enables the seekbar and sets its show type to 100 when both string fingerprints match. |
+| `google` | Yes | Edits binary manifest metadata and redirects sign-in when [ReVanced GmsCore](https://github.com/ReVanced/GmsCore) can resolve the intent. |
 
-`--patches all` requires every group, including older or version-sensitive fingerprints. The patcher checks package and method shapes rather than enforcing a version string. SIM options require a lowercase two-letter country, five or six digits and a 1–32 character ASCII carrier name using letters, digits, spaces, periods, underscores or hyphens.
+Supports both TikTok Global (`com.zhiliaoapp.musically`) and TikTok Asia (`com.ss.android.ugc.trill`).
 
 ### Slim builds
 
-For a standalone APK, use `tiktok-patcher patch input.apk output.apk --slim`. Slim mode defaults to `--abi arm64-v8a`. Select `--abi armeabi-v7a` for a 32-bit input. The ABI option also works independently. The CLI refuses an architecture missing from an APK that already contains native libraries.
+For a standalone APK, use `tiktok-patcher patch input.apk output.apk --slim`. Slim mode defaults to `--abi arm64-v8a`, trims unused face/mini-game assets and build metadata, and compresses DEX, eligible resources, and native `.so` libraries (when `android:extractNativeLibs="true"` in the manifest) using Deflate level 9. When `extractNativeLibs` is false or unset, native libraries remain `Stored` with 16 KiB ZIP alignment. `resources.arsc` always remains `Stored` with 4-byte alignment.
 
-For bundles, prune **before** merging. With Python 3.9+, Android SDK `aapt` on PATH, and a local APKEditor jar, run from the project root with a new output directory.
+For bundles, prune **before** merging:
 
 ```sh
 python tools/select_splits.py TikTok_48.0.4.apks splits --slim --abi arm64-v8a --dpi xxhdpi --languages vi,en
@@ -79,21 +74,19 @@ java -Xmx4g -jar APKEditor.jar m -i splits -o merged.apk -clean-meta -extractNat
 ./target/release/tiktok-patcher patch merged.apk output.apk --slim --abi arm64-v8a
 ```
 
-The workflow defaults to those options. The selector keeps install-time modules, declared dependencies, playback, search, fonts and native dependencies such as Pitaya and V8. Only reviewed features with explicit on-demand delivery are candidates for removal. Unavailable modules can disable camera effects, casting, mini-games, payments and other optional screens. Language and density selection applies only to separate configurations. Slim mode also removes two face models, mini-game assets and selected build metadata, and uses Deflate level 9 for DEX and eligible resources.
-
-All builds store native libraries with 16 KiB ZIP alignment and keep `resources.arsc` stored with 4-byte alignment. This can increase APK size substantially compared with older builds that retained compressed native libraries. The selector cannot establish runtime compatibility or guarantee startup. Test on a matching Android device.
+The selector keeps viewing, search, playback, fonts, V8/Pitaya, TikTok Shop & PIPO checkout (`df_pipo_bnpl`), location, and `df_live_cmaf`, while pruning on-demand bloat (camera studio, AR/EffectCreator/mini-games in `df_ship`, card OCR, live casting/P2P/QUIC, IM preloader, Kakao/Line, kids mode, wallpaper, OPPO HyperBoost).
 
 ### Runtime and signing
 
-- The CLI looks for `<root>/<rust-target>/release/libtiktok_core.so`. Set `--runtime <root>` to override `CARGO_TARGET_DIR` or its default `target`. It includes only matching ARM ABIs, or both for an APK without native libraries. Native patch groups drop unsupported ABI libraries from universal inputs. A selection limited to `login` and/or `seekbar` needs no runtime.
-- Outputs use [APK Signature Scheme v2](https://source.android.com/docs/security/features/apksigning/v2) only. Use Android 7.0 or later. A raw 32-byte P-256 signing key is created on first use at `~/.tiktok-rust/signing.key` or the path supplied with `--key`. Keep the key private and back it up for future updates. A differently signed APK cannot update the original installation in place. Removing an existing installation can erase its local data.
-- The APK writer uses standard ZIP32. Keep the original input. Only process trusted local APKs, as the CLI does not authenticate the original signer or fully verify Android bytecode.
+- The CLI looks for `<root>/<rust-target>/release/libtiktok_core.so`. Set `--runtime <root>` to override `CARGO_TARGET_DIR` or its default `target`. A selection limited to `login` needs no runtime.
+- Outputs use [APK Signature Scheme v2](https://source.android.com/docs/security/features/apksigning/v2) only. Use Android 7.0 or later. A raw 32-byte P-256 signing key is created on first use at `~/.tiktok-rust/signing.key` or the path supplied with `--key`.
+- The APK writer uses standard ZIP32. Keep the original input.
 
 ## How it works
 
-`tiktok-patcher` streams resources, reuses an input buffer across DEX files and borrows slices for DEX tables and binary XML. The writer merges sorted IDs, rewrites references, relocates code, branches, switch payloads and exception regions, and recalculates DEX hashes. Edited methods lose debug positions. The largest rewritten DEX occupies memory alongside its input, temporary tables and ZIP metadata. The optional clear patch performs a discovery pass for the event class. Manifest and individual DEX inputs are limited to 16 MiB and 128 MiB respectively. Standard DEX 035 and 037–040 are supported. The writer fails if a reference table overflows. It does not repartition classes across DEX files.
+`tiktok-patcher` streams resources, reuses an input buffer across DEX files and borrows slices for DEX tables and binary XML. The writer merges sorted IDs, rewrites references, relocates code, validates injected cross-DEX targets before signing, and recalculates DEX hashes.
 
-`tiktok-core` uses Rust with `jni-sys`, Android SharedPreferences and native Android widgets. The patcher builds a small DEX class in Rust with native declarations, a library loader and a click-listener constructor. ART calls the Rust exports through this class. There is no separate Java runtime extension.
+`tiktok-core` uses Rust with `jni-sys`, caches preferences in memory to avoid hot-path `SharedPreferences` JNI calls, and hoists JNI method/field IDs outside per-video feed loops. The patcher builds a minimal DEX shim (`Lrust/H;`) in Rust with no separate Java runtime extension.
 
 ## Verification
 

@@ -214,7 +214,7 @@ fn relocate(code: &[u16], edits: &[Edit]) -> Result<(Vec<u16>, Positions)> {
 fn remap(
     pool: &Pool,
     words: &mut [u16],
-    mut refs: BTreeMap<usize, Binding>,
+    mut refs: BTreeMap<usize, String>,
     edits: &mut Vec<Edit>,
     original: bool,
 ) -> Result<()> {
@@ -251,7 +251,7 @@ fn remap(
         };
         let value = if let Some(binding) = refs.remove(&(pc + 1)) {
             ensure!(
-                matches!((op,&binding),(0x1a|0x1b,Binding::String(_))|(0x6e..=0x72|0x74..=0x78|0xfa|0xfb,Binding::Method(_))),
+                matches!(op, 0x6e..=0x72 | 0x74..=0x78 | 0xfa | 0xfb),
                 "wrong DEX operand kind"
             );
             pool.resolve(&binding)

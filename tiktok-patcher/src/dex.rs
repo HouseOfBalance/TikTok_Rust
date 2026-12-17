@@ -33,20 +33,14 @@ pub struct Method<'a> {
     pub offsets: Vec<usize>,
 }
 
-#[derive(Debug, Clone)]
-enum Binding {
-    Method(String),
-    String(String),
-}
-
-/// Positions are original code-unit offsets. Bindings point to operands in the inserted words.
+/// Positions are original code-unit offsets. Bindings point to invoke operands in the inserted words.
 #[derive(Debug, Clone)]
 pub struct Edit {
     id: u16,
     pc: usize,
     remove: usize,
     words: Vec<u16>,
-    refs: BTreeMap<usize, Binding>,
+    refs: BTreeMap<usize, String>,
     extra_register: bool,
 }
 impl Edit {
@@ -68,11 +62,7 @@ impl Edit {
         self
     }
     pub fn method(mut self, operand: usize, signature: impl Into<String>) -> Self {
-        self.refs.insert(operand, Binding::Method(signature.into()));
-        self
-    }
-    pub fn string(mut self, operand: usize, value: impl Into<String>) -> Self {
-        self.refs.insert(operand, Binding::String(value.into()));
+        self.refs.insert(operand, signature.into());
         self
     }
 }

@@ -27,16 +27,12 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("google", &["available", "redirect"]),
     ("speed", &["speed", "renderSpeed", "speedAvailable"]),
     ("share", &["sanitize"]),
-    ("sim", &["country", "operator"]),
     ("settings", &["wrap", "init"]),
-    ("clear", &["clear", "renderClear"]),
-    ("seekbar", &["showSeek", "setSeek"]),
 ];
 
 pub struct Plan {
     groups: BTreeSet<&'static str>,
     hits: BTreeMap<&'static str, usize>,
-    event: Option<String>,
     speeds: Option<speed::Speed>,
     one_tap: bool,
 }
@@ -90,7 +86,6 @@ impl Plan {
         Ok(Self {
             groups,
             hits: BTreeMap::new(),
-            event: None,
             speeds: None,
             one_tap: false,
         })
@@ -99,9 +94,7 @@ impl Plan {
         self.groups.contains(name)
     }
     pub fn native(&self) -> bool {
-        self.groups
-            .iter()
-            .any(|&g| !matches!(g, "login" | "seekbar"))
+        self.groups.iter().any(|&g| g != "login")
     }
     fn hit(&mut self, n: &'static str) {
         *self.hits.entry(n).or_default() += 1;
@@ -137,22 +130,10 @@ impl Plan {
     }
 
     pub fn needs_discovery(&self) -> bool {
-        (self.has("speed") && self.speeds.is_none()) || (self.has("clear") && self.event.is_none())
+        self.has("speed") && self.speeds.is_none()
     }
     pub fn discover(&mut self, d: &Dex) -> Result<()> {
         d.visit(|m| {
-            if self.has("clear")
-                && m.class.ends_with("/ClearModePanelComponent;")
-                && m.name == "onClearModeEvent"
-            {
-                let event = m
-                    .params
-                    .first()
-                    .and_then(|s| s.strip_prefix('L'))
-                    .and_then(|s| s.strip_suffix(';'))
-                    .context("missing clear event type")?;
-                self.event = Some(event.into());
-            }
             if self.has("speed") && m.class == PANEL && m.name == "onFeedSpeedSelectedEvent" {
                 ensure!(self.speeds.is_none(), "ambiguous panel speed handler");
                 self.speeds = Some(speed::Speed::resolve(d, m)?);
@@ -165,30 +146,14 @@ impl Plan {
         let mut out = vec![];
         let mut availability = None;
         let mut speed_helpers = 0;
-        // Precompute the few call references of interest once per DEX.
-        let mut calls = BTreeMap::new();
-        if self.has("sim") || self.has("share") {
+        let mut put_extra = None;
+        if self.has("share") {
             for id in 0..d.method_count() {
                 let id = id as u16;
-                let key = match d.method_name(id)? {
-                    "putExtra" if self.has("share") && d.method(id)? == PUT => "sanitize",
-                    "getSimCountryIso" | "getNetworkCountryIso" => "country",
-                    "getSimOperator" | "getNetworkOperator" => "operator",
-                    "getSimOperatorName" | "getNetworkOperatorName" => "carrier",
-                    _ => continue,
-                };
-                if key != "sanitize" {
-                    if !self.has("sim") {
-                        continue;
-                    }
-                    let sig = d.method(id)?;
-                    if !sig.starts_with("Landroid/telephony/TelephonyManager;->")
-                        || !sig.ends_with(")Ljava/lang/String;")
-                    {
-                        continue;
-                    }
+                if d.method_name(id)? == "putExtra" && d.method(id)? == PUT {
+                    put_extra = Some(id);
+                    break;
                 }
-                calls.insert(id, key);
             }
         }
         d.visit(|m| {
@@ -322,19 +287,7 @@ impl Plan {
                 );
                 self.hit("speed");
             }
-            if self.has("clear")
-                && m.class.ends_with("/ClearModePanelComponent;")
-                && m.name == "onClearModeEvent"
-            {
-                let &pc = m
-                    .offsets
-                    .iter()
-                    .find(|&&p| c[p] as u8 == 0x55)
-                    .context("no clear state field")?;
-                out.push(one(m, pc + 2, (c[pc] >> 8) & 15, "clear(Z)V", false));
-                self.hit("clear");
-            }
-            if (self.has("speed") || self.has("clear"))
+            if self.has("speed")
                 && instance
                 && m.class == PANEL
                 && m.name == "onRenderFirstFrame"
@@ -359,7 +312,7 @@ impl Plan {
             if self.has("settings") && instance {
                 self.settings(d, m, &mut out)?;
             }
-            self.instructions(d, m, &calls, &mut out)
+            self.instructions(d, m, put_extra, &mut out)
         })?;
         if let (3, Some(edit)) = (speed_helpers, availability) {
             out.push(edit);
@@ -369,55 +322,34 @@ impl Plan {
     }
     fn render(&mut self, m: &Method, out: &mut Vec<Edit>) -> Result<()> {
         let this = m.regs - m.ins;
-        ensure!(this > 0, "no local for render hook");
-        let mut code = vec![];
-        if self.has("speed") {
-            ensure!(this >= 3, "render requires three local registers");
-            let refs = self.speeds.as_ref().context("missing speed methods")?;
-            code.extend([
-                0x100 | refs.getter_op,
-                refs.getter,
-                this,
-                0xc, // current Aweme
-                0x71,
-                0,
-                0,
-                0x10a, // saved speed
-                0x1071,
-                refs.multiplier,
-                0,
-                0x20a,
-                0x21c8, // multiply by current multiplier
-                0x08,
-                this,
-                0x54,
-                refs.controller, // move-object/from16 and iget-object
-                0x38,
-                5,
-                0x200 | refs.setter_op,
-                refs.setter,
-                0, // skip a null controller
-            ]);
-        }
-        let i = code.len();
-        if self.has("clear") {
-            code.extend([0x1b, 0, 0, 0x1071, 0, 0]);
-        }
-        let mut edit = Edit::insert(m.id, 0, code);
-        if self.has("speed") {
-            edit = edit.method(5, hook("getSpeed()F"));
-            self.hit("renderSpeed");
-        }
-        if self.has("clear") {
-            edit = edit
-                .string(
-                    i + 1,
-                    self.event.as_ref().context("missing clear event class")?,
-                )
-                .method(i + 4, hook("restoreClear(Ljava/lang/String;)V"));
-            self.hit("renderClear");
-        }
-        out.push(edit);
+        ensure!(this >= 3, "render requires three local registers");
+        let refs = self.speeds.as_ref().context("missing speed methods")?;
+        let code = vec![
+            0x100 | refs.getter_op,
+            refs.getter,
+            this,
+            0xc, // current Aweme
+            0x71,
+            0,
+            0,
+            0x10a, // saved speed
+            0x1071,
+            refs.multiplier,
+            0,
+            0x20a,
+            0x21c8, // multiply by current multiplier
+            0x08,
+            this,
+            0x54,
+            refs.controller, // move-object/from16 and iget-object
+            0x38,
+            5,
+            0x200 | refs.setter_op,
+            refs.setter,
+            0, // skip a null controller
+        ];
+        out.push(Edit::insert(m.id, 0, code).method(5, hook("getSpeed()F")));
+        self.hit("renderSpeed");
         Ok(())
     }
 
@@ -504,14 +436,13 @@ impl Plan {
         &mut self,
         d: &Dex,
         m: &Method,
-        calls: &BTreeMap<u16, &'static str>,
+        put_extra: Option<u16>,
         out: &mut Vec<Edit>,
     ) -> Result<()> {
         let c = &m.code;
         let mut download = 0;
         let mut sign_in = false;
         let mut last_text = None;
-        let start = out.len();
         for (i, &pc) in m.offsets.iter().enumerate() {
             let op = c[pc] as u8;
             if matches!(op, 0x1a | 0x1b) {
@@ -528,63 +459,35 @@ impl Plan {
                     "video/mp4" => download |= 8,
                     "getSignInIntent" => sign_in = true,
                     "android.intent.extra.TEXT" => last_text = Some((i, c[pc] >> 8)),
-                    "can not show seekbar, state: 1, not in resume" if self.has("seekbar") => {
-                        out.truncate(start);
-                        out.push(early(m, 1)?);
-                        self.hit("showSeek");
-                        return Ok(());
-                    }
-                    "seekbar show type change, change to:" if self.has("seekbar") => {
-                        ensure!(
-                            m.params.last() == Some(&"I") && (1..=256).contains(&m.regs),
-                            "unexpected seekbar setter"
-                        );
-                        out.push(Edit::insert(m.id, 0, vec![0x13 | ((m.regs - 1) << 8), 100]));
-                        self.hit("setSeek");
-                    }
                     _ => {}
                 }
             }
-            if !matches!(op, 0x6e | 0x74) {
+            if !matches!(op, 0x6e | 0x74) || put_extra != Some(c[pc + 1]) {
                 continue;
             }
-            let Some(&target) = calls.get(&c[pc + 1]) else {
+            let Some((idx, key)) = last_text else {
                 continue;
             };
-            if target == "sanitize" {
-                let Some((idx, key)) = last_text else {
-                    continue;
-                };
-                if i - idx >= 12 {
-                    continue;
-                }
-                let regs = c[pc + 2];
-                let (k, v) = if op == 0x6e {
-                    ((regs >> 4) & 15, (regs >> 8) & 15)
-                } else {
-                    ensure!(regs <= 253, "share register too high");
-                    (regs + 1, regs + 2)
-                };
-                if k != key {
-                    continue;
-                }
-                let mut words = vec![0x177, 0, v, 0x0c | (v << 8)];
-                words.extend_from_slice(&c[pc..pc + 3]);
-                out.push(
-                    Edit::replace(m.id, pc, 3, words)
-                        .method(1, hook("sanitize(Ljava/lang/String;)Ljava/lang/String;")),
-                );
-                self.hit(target);
-            } else if let Some(&result) = c.get(pc + 3).filter(|&&w| w as u8 == 0xc) {
-                out.push(one(
-                    m,
-                    pc + 4,
-                    result >> 8,
-                    &format!("{target}({STRING}){STRING}"),
-                    true,
-                ));
-                self.hit(target);
+            if i - idx >= 12 {
+                continue;
             }
+            let regs = c[pc + 2];
+            let (k, v) = if op == 0x6e {
+                ((regs >> 4) & 15, (regs >> 8) & 15)
+            } else {
+                ensure!(regs <= 253, "share register too high");
+                (regs + 1, regs + 2)
+            };
+            if k != key {
+                continue;
+            }
+            let mut words = vec![0x177, 0, v, 0x0c | (v << 8)];
+            words.extend_from_slice(&c[pc..pc + 3]);
+            out.push(
+                Edit::replace(m.id, pc, 3, words)
+                    .method(1, hook("sanitize(Ljava/lang/String;)Ljava/lang/String;")),
+            );
+            self.hit("sanitize");
         }
         if self.has("google") && sign_in && m.class == GOOGLE && m.access & 9 == 9 && m.ret == "V" {
             for &p in &m.offsets {

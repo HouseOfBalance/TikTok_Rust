@@ -9,21 +9,24 @@ pub const PATH: &str = "down_path";
 pub const DEFAULT_PATH: &str = "DCIM/TikTok";
 pub const WATERMARK: &str = "down_watermark";
 pub const SHARE: &str = "revanced_sanitize_sharing_links";
-pub const DEBUG: &str = "revanced_debug";
 pub const VIEWS: &str = "min_max_views";
 pub const LIKES: &str = "min_max_likes";
 pub const ALL: &str = "0-9223372036854775807";
-pub const SIM: &str = "simspoof";
 const SPEED: &str = "REMEMBERED_SPEED";
-const CLEAR: &str = "clear_display";
+
+struct Cached {
+    filters: Filters,
+    path: String,
+}
 
 pub struct Runtime {
     pub app: Obj,
     prefs: Obj,
     pub config: Config,
     speed: AtomicU32,
-    clear: AtomicBool,
-    sim: RwLock<Option<[String; 3]>>,
+    watermark: AtomicBool,
+    share: AtomicBool,
+    cached: RwLock<Cached>,
 }
 
 // Only process-lifetime global references to the application and its thread-safe
@@ -45,16 +48,9 @@ fn config(e: Env, app: Obj) -> Option<Config> {
         c"(Ljava/lang/String;)Ljava/io/InputStream;",
         &[e.string("rust.cfg")?],
     )?;
-    let mut data = String::new();
-    let result = loop {
-        match e.int(stream, c"read", c"()I", &[]) {
-            Some(-1) => break Some(Config::parse(&data)),
-            Some(n @ 0..=127) if data.len() < 512 => data.push(n as u8 as char),
-            _ => break None,
-        }
-    };
+    let data = e.read_stream(stream, 256);
     e.void(stream, c"close", c"()V", &[]);
-    result
+    Some(Config::parse(&data?))
 }
 
 pub fn setup(e: Env, context: Obj) -> Option<()> {
@@ -84,15 +80,19 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
         prefs,
         config,
         speed: AtomicU32::new(1f32.to_bits()),
-        clear: AtomicBool::new(false),
-        sim: RwLock::new(None),
+        watermark: AtomicBool::new(true),
+        share: AtomicBool::new(true),
+        cached: RwLock::new(Cached {
+            filters: Filters {
+                ads: true,
+                ..Filters::default()
+            },
+            path: DEFAULT_PATH.into(),
+        }),
     };
-    runtime.refresh_sim(e);
-    runtime
-        .clear
-        .store(runtime.toggle(e, CLEAR, false), Relaxed);
+    runtime.refresh(e);
     // ReVanced stores floats as strings. Use the platform converter to avoid
-    // pulling the float formatting and parsing routines into both ABI builds.
+    // pulling the float formatting and parsing routines into the ABI build.
     let speed = runtime
         .read(e, SPEED)
         .and_then(|s| e.construct(c"java/lang/Float", c"(Ljava/lang/String;)V", &[obj(s)]))
@@ -108,24 +108,45 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
 }
 
 impl Runtime {
-    // Telephony hooks can run on worker threads. Publish the validated set as
-    // one snapshot after setup and after saving, with no preferences calls here.
-    pub fn sim_value(&self, e: Env, index: usize) -> Option<Obj> {
-        let snapshot = self.sim.read().ok()?;
-        e.text(snapshot.as_ref()?.get(index)?)
+    // Load preferences into memory once at startup and after clicking Save,
+    // avoiding SharedPreferences JNI calls on every feed batch, share, or download.
+    pub fn refresh(&self, e: Env) {
+        self.watermark
+            .store(self.toggle(e, WATERMARK, true), Relaxed);
+        self.share.store(self.toggle(e, SHARE, true), Relaxed);
+        let filters = self.read_filters(e);
+        let path = self.read_path(e);
+        if let Ok(mut cached) = self.cached.write() {
+            cached.filters = filters;
+            cached.path = path;
+        }
     }
 
-    pub fn refresh_sim(&self, e: Env) {
-        if self.config.sim.is_none() {
-            return;
-        }
-        let sim = self
-            .config
-            .sim_settings(self.toggle(e, SIM, true), |k| self.text(e, k));
-        if let Ok(mut snapshot) = self.sim.write() {
-            *snapshot = sim;
-        }
+    pub fn watermark(&self) -> bool {
+        self.watermark.load(Relaxed)
     }
+
+    pub fn share(&self) -> bool {
+        self.share.load(Relaxed)
+    }
+
+    pub fn cached_filters(&self) -> Filters {
+        self.cached
+            .read()
+            .map(|c| c.filters.clone())
+            .unwrap_or_else(|_| Filters {
+                ads: true,
+                ..Filters::default()
+            })
+    }
+
+    pub fn cached_path(&self) -> String {
+        self.cached
+            .read()
+            .map(|c| c.path.clone())
+            .unwrap_or_else(|_| DEFAULT_PATH.into())
+    }
+
     pub fn toggle(&self, e: Env, key: &str, default: bool) -> bool {
         e.string(key)
             .and_then(|k| {
@@ -152,13 +173,13 @@ impl Runtime {
         e.read(self.read(e, key)?)
     }
 
-    pub fn path(&self, e: Env) -> String {
+    pub fn read_path(&self, e: Env) -> String {
         self.text(e, PATH)
             .filter(|s| valid_path(s))
             .unwrap_or_else(|| DEFAULT_PATH.into())
     }
 
-    pub fn filters(&self, e: Env) -> Filters {
+    fn read_filters(&self, e: Env) -> Filters {
         let range = |key| {
             self.text(e, key)
                 .filter(|s| s != ALL)
@@ -188,9 +209,6 @@ impl Runtime {
     pub fn speed(&self) -> f32 {
         f32::from_bits(self.speed.load(Relaxed))
     }
-    pub fn clear(&self) -> bool {
-        self.clear.load(Relaxed)
-    }
 
     pub fn set_speed(&self, e: Env, speed: f32) -> Option<()> {
         if !speed.is_finite() || speed <= 0.0 || self.speed() == speed {
@@ -202,17 +220,6 @@ impl Runtime {
         editor.string(SPEED, text)?;
         editor.apply()?;
         self.speed.store(speed.to_bits(), Relaxed);
-        Some(())
-    }
-
-    pub fn set_clear(&self, e: Env, value: bool) -> Option<()> {
-        if self.clear() == value {
-            return None;
-        }
-        let editor = self.edit(e)?;
-        editor.toggle(CLEAR, value)?;
-        editor.apply()?;
-        self.clear.store(value, Relaxed);
         Some(())
     }
 }

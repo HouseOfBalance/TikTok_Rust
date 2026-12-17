@@ -1,8 +1,10 @@
 //! JNI 1.6 calls shared by the native hooks. Each hook receives a thread-local
 //! environment and valid local references from ART. Nothing local escapes it.
 //! All call sites use constant JVM descriptors matching the supplied jvalues.
-use jni_sys::{jmethodID, JNIEnv};
-pub(crate) use jni_sys::{jobject as Obj, jvalue as Arg};
+use jni_sys::JNIEnv;
+pub(crate) use jni_sys::{
+    jfieldID as FieldId, jmethodID as MethodId, jobject as Obj, jvalue as Arg,
+};
 pub(crate) use std::ffi::CStr;
 use std::ptr::null_mut;
 
@@ -67,8 +69,14 @@ impl Env {
         jni!(self, DeleteGlobalRef, global)
     }
 
-    pub fn frame(self, work: impl FnOnce() -> Option<()>) -> Option<()> {
-        let result = jni!(self, PushLocalFrame, 32);
+    pub fn drop_local(self, local: Obj) {
+        if !local.is_null() {
+            jni!(self, DeleteLocalRef, local);
+        }
+    }
+
+    pub fn frame(self, capacity: i32, work: impl FnOnce() -> Option<()>) -> Option<()> {
+        let result = jni!(self, PushLocalFrame, capacity);
         if self.checked(result)? != 0 {
             return None;
         }
@@ -85,14 +93,66 @@ impl Env {
         !object.is_null() && jni!(self, IsInstanceOf, object, class)
     }
 
-    fn class_of(self, object: Obj) -> Option<Obj> {
+    pub fn class_of(self, object: Obj) -> Option<Obj> {
         if object.is_null() {
             return None;
         }
         self.reference(jni!(self, GetObjectClass, object))
     }
 
-    fn lookup(self, object: Obj, name: &CStr, sig: &CStr) -> Option<jmethodID> {
+    pub fn method_id(self, class: Obj, name: &CStr, sig: &CStr) -> Option<MethodId> {
+        self.reference(jni!(self, GetMethodID, class, name.as_ptr(), sig.as_ptr()))
+    }
+
+    pub fn static_method_id(self, class: Obj, name: &CStr, sig: &CStr) -> Option<MethodId> {
+        self.reference(jni!(
+            self,
+            GetStaticMethodID,
+            class,
+            name.as_ptr(),
+            sig.as_ptr()
+        ))
+    }
+
+    pub fn field_id(self, class: Obj, name: &CStr, sig: &CStr) -> Option<FieldId> {
+        self.reference(jni!(self, GetFieldID, class, name.as_ptr(), sig.as_ptr()))
+    }
+
+    pub fn get_obj_field(self, object: Obj, id: FieldId) -> Option<Obj> {
+        self.reference(jni!(self, GetObjectField, object, id))
+    }
+
+    pub fn call_void_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<()> {
+        jni!(self, CallVoidMethodA, receiver, id, args.as_ptr());
+        self.checked(())
+    }
+
+    pub fn call_bool_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<bool> {
+        let value = jni!(self, CallBooleanMethodA, receiver, id, args.as_ptr());
+        self.checked(value)
+    }
+
+    pub fn call_long_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<i64> {
+        let value = jni!(self, CallLongMethodA, receiver, id, args.as_ptr());
+        self.checked(value)
+    }
+
+    pub fn call_nullable_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<Obj> {
+        let value = jni!(self, CallObjectMethodA, receiver, id, args.as_ptr());
+        self.checked(value)
+    }
+
+    pub fn call_obj_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<Obj> {
+        self.call_nullable_id(receiver, id, args)
+            .filter(|o| !o.is_null())
+    }
+
+    pub fn call_static_bool_id(self, class: Obj, id: MethodId, args: &[Arg]) -> Option<bool> {
+        let value = jni!(self, CallStaticBooleanMethodA, class, id, args.as_ptr());
+        self.checked(value)
+    }
+
+    fn lookup(self, object: Obj, name: &CStr, sig: &CStr) -> Option<MethodId> {
         let class = self.class_of(object)?;
         let method = jni!(self, GetMethodID, class, name.as_ptr(), sig.as_ptr());
         jni!(self, DeleteLocalRef, class);
@@ -101,7 +161,9 @@ impl Env {
 
     pub fn field(self, object: Obj, name: &CStr, sig: &CStr) -> Option<Obj> {
         let class = self.class_of(object)?;
-        let id = self.reference(jni!(self, GetFieldID, class, name.as_ptr(), sig.as_ptr()))?;
+        let id = jni!(self, GetFieldID, class, name.as_ptr(), sig.as_ptr());
+        jni!(self, DeleteLocalRef, class);
+        let id = self.reference(id)?;
         self.reference(jni!(self, GetObjectField, object, id))
     }
 
@@ -119,70 +181,59 @@ impl Env {
             &[],
         )?;
         let class = self.class_of(metrics)?;
-        let id = self.reference(jni!(
-            self,
-            GetFieldID,
-            class,
-            c"density".as_ptr(),
-            c"F".as_ptr()
-        ))?;
+        let id = jni!(self, GetFieldID, class, c"density".as_ptr(), c"F".as_ptr());
+        jni!(self, DeleteLocalRef, class);
+        let id = self.reference(id)?;
         self.checked(jni!(self, GetFloatField, metrics, id))
     }
 
     pub fn construct(self, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<Obj> {
         let class = self.class(name)?;
-        let constructor = self.reference(jni!(
+        let constructor = jni!(self, GetMethodID, class, c"<init>".as_ptr(), sig.as_ptr());
+        let constructor = match self.reference(constructor) {
+            Some(c) => c,
+            None => {
+                jni!(self, DeleteLocalRef, class);
+                return None;
+            }
+        };
+        let obj = self.reference(jni!(self, NewObjectA, class, constructor, args.as_ptr()));
+        jni!(self, DeleteLocalRef, class);
+        obj
+    }
+
+    pub fn read_stream(self, stream: Obj, max: usize) -> Option<String> {
+        let arr = self.reference(jni!(self, NewByteArray, max as i32))?;
+        let n = self.int(stream, c"read", c"([B)I", &[obj(arr)])?;
+        if n <= 0 {
+            jni!(self, DeleteLocalRef, arr);
+            return Some(String::new());
+        }
+        let len = (n as usize).min(max);
+        let mut buf = vec![0i8; len];
+        jni!(
             self,
-            GetMethodID,
-            class,
-            c"<init>".as_ptr(),
-            sig.as_ptr()
-        ))?;
-        self.reference(jni!(self, NewObjectA, class, constructor, args.as_ptr()))
+            GetByteArrayRegion,
+            arr,
+            0,
+            len as i32,
+            buf.as_mut_ptr()
+        );
+        jni!(self, DeleteLocalRef, arr);
+        self.checked(())?;
+        let bytes: Vec<u8> = buf.into_iter().map(|b| b as u8).collect();
+        String::from_utf8(bytes).ok()
     }
 
     instance_call!(void, CallVoidMethodA, ());
     instance_call!(bool, CallBooleanMethodA, bool);
     instance_call!(int, CallIntMethodA, i32);
-    instance_call!(long, CallLongMethodA, i64);
     instance_call!(float, CallFloatMethodA, f32);
     instance_call!(nullable, CallObjectMethodA, Obj);
-
-    pub fn static_bool(self, owner: &CStr, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<bool> {
-        let class = self.class(owner)?;
-        let method = self.reference(jni!(
-            self,
-            GetStaticMethodID,
-            class,
-            name.as_ptr(),
-            sig.as_ptr()
-        ))?;
-        self.checked(jni!(
-            self,
-            CallStaticBooleanMethodA,
-            class,
-            method,
-            args.as_ptr()
-        ))
-    }
 
     pub fn call(self, receiver: Obj, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<Obj> {
         self.nullable(receiver, name, sig, args)
             .filter(|o| !o.is_null())
-    }
-
-    pub fn log(self, msg: &str) -> Option<()> {
-        let class = self.class(c"android/util/Log")?;
-        let method = self.reference(jni!(
-            self,
-            GetStaticMethodID,
-            class,
-            c"d".as_ptr(),
-            c"(Ljava/lang/String;Ljava/lang/String;)I".as_ptr()
-        ))?;
-        let args = [self.string("TikTokRust")?, self.string(msg)?];
-        jni!(self, CallStaticIntMethodA, class, method, args.as_ptr());
-        self.checked(())
     }
 
     pub fn text(self, s: &str) -> Option<Obj> {

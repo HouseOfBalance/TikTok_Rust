@@ -13,7 +13,6 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const HIDDEN: &str = "assets/revanced/dex/";
 const CONFIG: &str = "assets/rust.cfg";
 const MAX_DEX: u64 = 128 << 20;
 const LIB: &str = "libtiktok_core.so";
@@ -137,7 +136,13 @@ fn read(zip: &mut Archive, name: &str, buf: &mut Vec<u8>, limit: u64) -> Result<
     Ok(())
 }
 
-fn resources(zip: &mut Archive, w: &mut Writer, arm_only: bool, layout: Layout) -> Result<()> {
+fn resources(
+    zip: &mut Archive,
+    w: &mut Writer,
+    arm_only: bool,
+    layout: Layout,
+    extract_native_libs: bool,
+) -> Result<()> {
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
         let name = f.name();
@@ -152,7 +157,6 @@ fn resources(zip: &mut Archive, w: &mut Writer, arm_only: bool, layout: Layout) 
         }
         if name == "AndroidManifest.xml"
             || number(name).is_some()
-            || name.starts_with(HIDDEN)
             || old_signature(name)
             || (layout.slim && dispensable(name))
         {
@@ -162,9 +166,21 @@ fn resources(zip: &mut Archive, w: &mut Writer, arm_only: bool, layout: Layout) 
             f.enclosed_name().is_some() && !name.contains('\\'),
             "unsafe archive path {name}"
         );
+        // Compress .so libraries when Android extracts them on install; otherwise keep 16 KiB aligned Stored.
         // Assets opened through AssetManager.openFd need their original stored form.
         let options = if native {
-            stored(16384)
+            if extract_native_libs {
+                if layout.slim {
+                    layout.deflate()
+                } else if f.compression() == CompressionMethod::Deflated {
+                    w.raw_copy_file(f)?;
+                    continue;
+                } else {
+                    stored(16384)
+                }
+            } else {
+                stored(16384)
+            }
         } else if name == "resources.arsc" {
             stored(4)
         } else if layout.slim
@@ -196,6 +212,7 @@ fn payload(
     count: usize,
     config: &str,
     layout: Layout,
+    extract_native_libs: bool,
 ) -> Result<()> {
     let has_libs = zip
         .file_names()
@@ -226,7 +243,12 @@ fn payload(
                 && header[16..] == [3, 0, machine, 0],
             "bad {abi} ELF"
         );
-        w.start_file(format!("{prefix}{LIB}"), stored(16384))?;
+        let lib_opts = if extract_native_libs && layout.slim {
+            layout.deflate()
+        } else {
+            stored(16384)
+        };
+        w.start_file(format!("{prefix}{LIB}"), lib_opts)?;
         w.write_all(&header)?;
         io::copy(&mut file, w)?;
         n += 1;
@@ -271,21 +293,11 @@ fn transform(
             .any(|n| n == CONFIG || n.ends_with("/libtiktok_core.so")),
         "APK already contains TikTok Rust"
     );
-    let manager = zip
-        .file_names()
-        .any(|n| n.starts_with(HIDDEN) && n.ends_with(".dex"));
-    let prefix = if manager { HIDDEN } else { "" };
-    let count = zip
-        .file_names()
-        .filter_map(|n| number(n.strip_prefix(prefix)?))
-        .count();
+    let count = zip.file_names().filter_map(number).count();
     ensure!(count > 0, "no classes.dex");
-    if manager {
-        println!("Restoring original Manager DEX set");
-    }
     let mut buf = Vec::new();
     read(&mut zip, "AndroidManifest.xml", &mut buf, 16 << 20)?;
-    axml::patch(&mut buf, plan.has("google"))?;
+    let extract_native_libs = axml::patch(&mut buf, plan.has("google"))?;
     let mut writer = output.map(|o| ZipWriter::new(BufWriter::new(o)));
     if let Some(w) = &mut writer {
         w.start_file(
@@ -298,15 +310,13 @@ fn transform(
         )?;
         w.write_all(&buf)?;
     }
-    // Resolve the speed helper owner and clear event before editing other DEX files.
+    // Resolve the speed helper owner before editing other DEX files.
     if plan.needs_discovery() {
         for i in 1..=count {
-            let name = format!("{prefix}{}", dex_name(i));
+            let name = dex_name(i);
             read(&mut zip, &name, &mut buf, MAX_DEX)?;
             let dex = Dex::parse(&buf)?;
-            if (plan.has("clear") && dex.has_name("onClearModeEvent")?)
-                || (plan.has("speed") && dex.has_name("onFeedSpeedSelectedEvent")?)
-            {
+            if dex.has_name("onFeedSpeedSelectedEvent")? {
                 plan.discover(&dex)
                     .with_context(|| format!("discovery in {name}"))?;
                 if !plan.needs_discovery() {
@@ -318,7 +328,7 @@ fn transform(
     let mut links = Links::default();
     for i in 1..=count {
         let name = dex_name(i);
-        read(&mut zip, &format!("{prefix}{name}"), &mut buf, MAX_DEX)?;
+        read(&mut zip, &name, &mut buf, MAX_DEX)?;
         let d = Dex::parse(&buf).with_context(|| name.clone())?;
         let edits = plan.edits(&d).with_context(|| format!("matching {name}"))?;
         links.collect(&d, &edits)?;
@@ -347,7 +357,7 @@ fn transform(
         if links.is_empty() {
             break;
         }
-        let name = format!("{prefix}{}", dex_name(i));
+        let name = dex_name(i);
         read(&mut zip, &name, &mut buf, MAX_DEX)?;
         links.resolve(&Dex::parse(&buf)?)?;
     }
@@ -355,9 +365,17 @@ fn transform(
     drop(buf);
     if let Some(mut w) = writer {
         if plan.native() {
-            payload(&zip, &mut w, root, count, config, layout)?;
+            payload(
+                &zip,
+                &mut w,
+                root,
+                count,
+                config,
+                layout,
+                extract_native_libs,
+            )?;
         }
-        resources(&mut zip, &mut w, plan.native(), layout)?;
+        resources(&mut zip, &mut w, plan.native(), layout, extract_native_libs)?;
         let mut file = w.finish()?.into_inner().map_err(|e| e.into_error())?;
         sign::sign(&mut file, key).map_err(|e| anyhow::anyhow!("APK signing failed: {e}"))?;
         file.sync_all()?;

@@ -53,9 +53,6 @@ pub fn build() -> Vec<u8> {
         (H, "context", ("V", &["Landroid/content/Context;"])),
         (H, "feed", ("V", &[OBJECT])),
         (H, "follow", ("V", &[OBJECT])),
-        (H, "country", (STRING, &[STRING])),
-        (H, "operator", (STRING, &[STRING])),
-        (H, "carrier", (STRING, &[STRING])),
         (H, "sanitize", (STRING, &[STRING])),
         (H, "redirect", (INTENT, &[INTENT])),
         (H, "wrap", (VIEW, &[OBJECT, VIEW])),
@@ -64,9 +61,6 @@ pub fn build() -> Vec<u8> {
         (H, "watermark", ("Z", &[])),
         (H, "getSpeed", ("F", &[])),
         (H, "speed", ("V", &["F"])),
-        (H, "getClear", ("Z", &[])),
-        (H, "clear", ("V", &["Z"])),
-        (H, "restoreClear", ("V", &[STRING])),
     ];
     methods.sort_unstable();
     let mut protos: Vec<_> = methods.iter().map(|m| m.2).collect();
@@ -248,7 +242,6 @@ mod tests {
             "onClick",
             "loadLibrary",
             "tiktok_core",
-            "restoreClear",
             "watermark",
             "getSpeed",
         ] {

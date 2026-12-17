@@ -97,12 +97,13 @@ impl<'a> Pool<'a> {
     }
 }
 
-pub fn patch(d: &mut [u8], google: bool) -> Result<()> {
+pub fn patch(d: &mut [u8], google: bool) -> Result<bool> {
     let pool = Pool::parse(d)?;
     let mut p = pool.buf.len();
     let mut stack = Vec::new();
     let mut values = Vec::new();
     let mut cast = false;
+    let mut extract_native_libs = false;
     let mut package = None;
     while p < d.len() {
         let size = u32_at(d, p + 4)? as usize;
@@ -112,11 +113,12 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<()> {
             0x102 => {
                 let tag = u32_at(c, 20)?;
                 let root = stack.is_empty();
+                let app = stack.len() == 1 && pool.is(tag, "application")?;
                 let metadata = google
                     && stack.len() == 2
                     && pool.is(stack[1], "application")?
                     && pool.is(tag, "meta-data")?;
-                if root || metadata {
+                if root || app || metadata {
                     let a = 16 + u16_at(c, 24)?;
                     let stride = u16_at(c, 26)?;
                     let count = u16_at(c, 28)?;
@@ -138,6 +140,9 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<()> {
                         };
                         if root && pool.is(tag, "manifest")? && pool.is(key, "package")? {
                             package = string;
+                        }
+                        if app && pool.is(key, "extractNativeLibs")? && c[attr + 15] == 0x12 {
+                            extract_native_libs = u32_at(c, attr + 16)? != 0;
                         }
                         if pool.is(key, "name")? {
                             name = string
@@ -175,7 +180,7 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<()> {
         PACKAGES[1]
     );
     if !google {
-        return Ok(());
+        return Ok(extract_native_libs);
     }
     ensure!(
         !values.is_empty() && cast,
@@ -220,7 +225,7 @@ pub fn patch(d: &mut [u8], google: bool) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(extract_native_libs)
 }
 
 #[cfg(test)]
@@ -231,7 +236,7 @@ mod tests {
         data[at..at + 4].copy_from_slice(&v.to_le_bytes());
     }
 
-    fn fixture_for(pkg: &str, wallpaper: &str) -> Vec<u8> {
+    fn fixture_for(pkg: &str, wallpaper: &str, extract_libs: Option<bool>) -> Vec<u8> {
         let strings = [
             "manifest",
             "package",
@@ -244,6 +249,7 @@ mod tests {
             CAST,
             PROVIDER,
             wallpaper,
+            "extractNativeLibs",
         ];
         let mut data = vec![0; 36 + 4 * strings.len()];
         let base = data.len();
@@ -262,14 +268,18 @@ mod tests {
         }
         let pool = data.len() - 8;
         set32(&mut data, 12, pool as u32);
+        let app_attrs = match extract_libs {
+            Some(v) => vec![(11u32, if v { u32::MAX } else { 0u32 }, 0x12000008u32)],
+            None => vec![],
+        };
         for (start, tag, attrs) in [
-            (true, 0, vec![(1, 2)]),
-            (true, 3, vec![]),
-            (true, 4, vec![(5, 7), (6, 9)]),
+            (true, 0, vec![(1, 2, 0x03000008)]),
+            (true, 3, app_attrs),
+            (true, 4, vec![(5, 7, 0x03000008), (6, 9, 0x03000008)]),
             (false, 4, vec![]),
-            (true, 4, vec![(5, 7), (6, 9)]),
+            (true, 4, vec![(5, 7, 0x03000008), (6, 9, 0x03000008)]),
             (false, 4, vec![]),
-            (true, 4, vec![(5, 8), (6, 9)]),
+            (true, 4, vec![(5, 8, 0x03000008), (6, 9, 0x03000008)]),
             (false, 4, vec![]),
             (false, 3, vec![]),
             (false, 0, vec![]),
@@ -282,11 +292,11 @@ mod tests {
             if start {
                 set32(&mut chunk, 24, 0x140014);
                 set32(&mut chunk, 28, attrs.len() as u32);
-                for (i, (name, value)) in attrs.into_iter().enumerate() {
+                for (i, (name, value, ty)) in attrs.into_iter().enumerate() {
                     let p = 36 + i * 20;
                     set32(&mut chunk, p + 4, name);
                     set32(&mut chunk, p + 8, u32::MAX);
-                    set32(&mut chunk, p + 12, 0x03000008);
+                    set32(&mut chunk, p + 12, ty);
                     set32(&mut chunk, p + 16, value);
                 }
             }
@@ -298,16 +308,16 @@ mod tests {
     }
 
     fn fixture() -> Vec<u8> {
-        fixture_for(PACKAGES[0], WALLPAPERS[0])
+        fixture_for(PACKAGES[0], WALLPAPERS[0], None)
     }
 
     #[test]
     fn metadata_is_replaced_in_place() {
         for (pkg, wp) in [(PACKAGES[0], WALLPAPERS[0]), (PACKAGES[1], WALLPAPERS[1])] {
-            let mut d = fixture_for(pkg, wp);
+            let mut d = fixture_for(pkg, wp, None);
             let n = d.len();
             let first = 8 + u32_at(&d, 12).unwrap() as usize + 56 + 36;
-            patch(&mut d, true).unwrap();
+            assert!(!patch(&mut d, true).unwrap());
             assert_eq!(d.len(), n);
             for p in [first, first + 100] {
                 assert_eq!(u32_at(&d, p + 64).unwrap(), 2);
@@ -318,6 +328,10 @@ mod tests {
             }
             assert!(Pool::parse(&d).unwrap().find(MICROG_PKG).is_ok());
         }
+        let mut enabled = fixture_for(PACKAGES[1], WALLPAPERS[1], Some(true));
+        assert!(patch(&mut enabled, false).unwrap());
+        let mut disabled = fixture_for(PACKAGES[1], WALLPAPERS[1], Some(false));
+        assert!(!patch(&mut disabled, false).unwrap());
     }
 
     #[test]

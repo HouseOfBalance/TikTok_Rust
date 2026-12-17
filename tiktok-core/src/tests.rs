@@ -1,57 +1,18 @@
 use super::*;
 
 #[test]
-fn sim_is_opt_in_and_respects_saved_overrides() {
-    let cfg = Config::parse("country=us\noperator=310160\ncarrier=T-Mobile");
-    assert_eq!(
-        cfg.sim_settings(true, |_| None).unwrap(),
-        ["us", "310160", "T-Mobile"]
-    );
-    assert_eq!(
-        cfg.sim_settings(true, |key| Some(
-            match key {
-                "simspoof_iso" => "vn",
-                "simspoof_mccmnc" => "45204",
-                "simspoof_op_name" => "Viettel",
-                _ => panic!(),
-            }
-            .into()
-        ))
-        .unwrap(),
-        ["vn", "45204", "Viettel"]
-    );
-    assert_eq!(
-        cfg.sim_settings(true, |_| Some("!".into())).unwrap(),
-        ["us", "310160", "T-Mobile"]
-    );
-    assert!(cfg.sim_settings(false, |_| panic!()).is_none());
-    assert!(Config::default().sim_settings(true, |_| panic!()).is_none());
-}
-
-#[test]
-fn sim_inputs_follow_the_cli_format() {
-    for (key, good, bad) in [
-        ("simspoof_iso", "us", "US"),
-        ("simspoof_iso", "vn", "v1"),
-        ("simspoof_mccmnc", "00101", "0010"),
-        ("simspoof_mccmnc", "123456", "1234567"),
-        ("simspoof_mccmnc", "123456", "12345a"),
-        ("simspoof_op_name", "A_. 1-A", "!"),
-        ("simspoof_op_name", "Tel", ""),
-        (
-            "simspoof_op_name",
-            "01234567890123456789012345678901",
-            "012345678901234567890123456789012",
-        ),
-    ] {
-        assert!(valid_sim(key, good));
-        assert!(!valid_sim(key, bad));
-    }
+fn config_parses_enabled_flags() {
+    let cfg = Config::parse("feed=1\nshare=1\n");
+    assert!(cfg.feed && cfg.share && !cfg.download);
+    let empty = Config::parse("");
+    assert!(!empty.feed && !empty.share && !empty.download);
 }
 
 #[test]
 fn disabled_filters_keep_videos_and_skip_expensive_lookups() {
-    assert!(!Filters::default().rejects(|_| panic!(), || panic!(), || panic!()));
+    let f = Filters::default();
+    assert!(!f.any_active());
+    assert!(!f.rejects(|_| panic!(), || panic!(), || panic!()));
 }
 
 #[test]
@@ -65,6 +26,7 @@ fn feed_applies_related_flags_and_keeps_missing_statistics() {
         views: Some(2..=5),
         likes: Some(1..=8),
     };
+    assert!(f.any_active());
     for flag in [
         c"isAd",
         c"isWithPromotionalMusic",
@@ -130,16 +92,4 @@ fn paths_are_relative_to_public_media_directories() {
     ] {
         assert!(!valid_path(bad));
     }
-}
-
-#[test]
-fn sim_requires_all_three_patch_options() {
-    let cfg = Config::parse("feed=1\nshare=1\ncountry=us\noperator=310160\ncarrier=T-Mobile\n");
-    assert!(cfg.feed && cfg.share && !cfg.download);
-    assert_eq!(cfg.sim.unwrap(), ["us", "310160", "T-Mobile"]);
-    assert!(Config::parse("country=us\noperator=310160").sim.is_none());
-    assert!(Config::parse("country=xx\noperator=12x\ncarrier=Foo")
-        .sim
-        .is_none());
-    assert!(Config::parse("").sim.is_none());
 }

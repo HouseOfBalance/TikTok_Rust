@@ -30,23 +30,16 @@ fn incompatible_input_never_overwrites_files_or_leaves_a_key() {
 }
 
 #[test]
-fn invalid_sim_options_are_rejected_before_opening_the_apk() {
-    for values in [
-        ["US", "310160", "T-Mobile"],
-        ["us", "abcd", "Operator"],
-        ["vn", "45201", "A\nfeed=1"],
+fn invalid_options_are_rejected_before_opening_the_apk() {
+    for args in [
+        ["inspect", "unused.apk", "--patches", "sim"],
+        ["inspect", "unused.apk", "--abi", "x86_64"],
     ] {
-        let r = cli()
-            .args(["inspect", "unused.apk", "--sim"])
-            .args(values)
-            .output()
-            .unwrap();
+        let r = cli().args(args).output().unwrap();
         assert!(!r.status.success());
         let message = String::from_utf8_lossy(&r.stderr);
         assert!(
-            ["ISO", "MCC/MNC", "operator name"]
-                .iter()
-                .any(|s| message.contains(s)),
+            message.contains("unknown patch") || message.contains("unsupported ABI"),
             "{message}"
         );
     }

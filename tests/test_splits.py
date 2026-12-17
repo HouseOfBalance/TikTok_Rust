@@ -10,16 +10,17 @@ def fixture():
     return {name: Split(name, on_demand=True, owner=name.split(".config.")[0] if ".config." in name else "base")
             for name in ("base","df_a_dex","config.arm64_v8a","config.xxhdpi","config.vi",
                          "config.en","config.fr","config.xhdpi","config.armeabi_v7a",
-                         "df_camera_biz","df_camera_biz.config.arm64_v8a","df_search_biz",
+                         "df_camera_biz","df_camera_biz.config.arm64_v8a","df_oppo_hyperboost",
+                         "df_pipo_bnpl","df_live_cmaf","df_search_biz",
                          "df_vmsdk","df_pitaya","df_player","df_unknown")}
 
 
 class SplitTests(unittest.TestCase):
-    def test_core_and_unrecognized_modules_survive(self):
+    def test_core_shop_and_unrecognized_modules_survive(self):
         kept = select(fixture(), "arm64-v8a", "xxhdpi", "vi,en")
         self.assertEqual(kept, {"base","df_a_dex","config.arm64_v8a","config.xxhdpi",
-                                "config.vi","config.en","df_search_biz","df_vmsdk",
-                                "df_pitaya","df_player","df_unknown"})
+                                "config.vi","config.en","df_pipo_bnpl","df_live_cmaf",
+                                "df_search_biz","df_vmsdk","df_pitaya","df_player","df_unknown"})
 
     def test_dependency_closure_includes_module_configs(self):
         parts = fixture()

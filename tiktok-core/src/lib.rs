@@ -54,64 +54,26 @@ struct Config {
     feed: bool,
     share: bool,
     download: bool,
-    sim: Option<[String; 3]>,
-}
-
-const ISO: &str = "simspoof_iso";
-const MCC_MNC: &str = "simspoof_mccmnc";
-const CARRIER: &str = "simspoof_op_name";
-
-fn valid_sim(key: &str, s: &str) -> bool {
-    match key {
-        ISO => s.len() == 2 && s.bytes().all(|c| c.is_ascii_lowercase()),
-        MCC_MNC => (5..=6).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit()),
-        CARRIER => {
-            (1..=32).contains(&s.len())
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c))
-        }
-        _ => false,
-    }
 }
 
 impl Config {
-    fn sim_settings(
-        &self,
-        enabled: bool,
-        read: impl Fn(&str) -> Option<String>,
-    ) -> Option<[String; 3]> {
-        if !enabled {
-            return None;
-        }
-        let defaults = self.sim.as_ref()?;
-        let keys = [ISO, MCC_MNC, CARRIER];
-        Some(std::array::from_fn(|i| {
-            read(keys[i])
-                .filter(|s| valid_sim(keys[i], s))
-                .unwrap_or_else(|| defaults[i].clone())
-        }))
-    }
     fn parse(asset: &str) -> Self {
         let get = |name: &str| {
             asset
                 .lines()
                 .filter_map(|s| s.split_once('='))
                 .find(|(key, _)| *key == name)
-                .map_or("", |(_, s)| s)
+                .is_some_and(|(_, s)| s == "1")
         };
-        let iso = get("country");
-        let mcc = get("operator");
-        let name = get("carrier");
-        let valid = valid_sim(ISO, iso) && valid_sim(MCC_MNC, mcc) && valid_sim(CARRIER, name);
         Self {
-            feed: get("feed") == "1",
-            share: get("share") == "1",
-            download: get("download") == "1",
-            sim: valid.then(|| [iso.into(), mcc.into(), name.into()]),
+            feed: get("feed"),
+            share: get("share"),
+            download: get("download"),
         }
     }
 }
-#[derive(Default)]
+
+#[derive(Clone, Default)]
 struct Filters {
     ads: bool,
     live: bool,
@@ -121,10 +83,21 @@ struct Filters {
     views: Option<RangeInclusive<i64>>,
     likes: Option<RangeInclusive<i64>>,
 }
+
 impl Filters {
+    fn any_active(&self) -> bool {
+        self.ads
+            || self.live
+            || self.story
+            || self.image
+            || self.shop
+            || self.views.is_some()
+            || self.likes.is_some()
+    }
+
     fn rejects(
         &self,
-        flag: impl Fn(&std::ffi::CStr) -> bool,
+        mut flag: impl FnMut(&std::ffi::CStr) -> bool,
         counts: impl FnOnce() -> Option<(i64, i64)>,
         share_url: impl FnOnce() -> Option<String>,
     ) -> bool {

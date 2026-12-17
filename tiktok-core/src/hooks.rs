@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 use crate::{jni::*, preferences::*, Filters};
-use std::{ffi::CString, ptr::null_mut};
+use std::ptr::null_mut;
 
 #[no_mangle]
 extern "system" fn Java_rust_H_context(e: Env, _: Obj, context: Obj) {
@@ -9,7 +9,7 @@ extern "system" fn Java_rust_H_context(e: Env, _: Obj, context: Obj) {
 
 #[no_mangle]
 extern "system" fn Java_rust_H_sanitize(e: Env, _: Obj, input: Obj) -> Obj {
-    if input.is_null() || RUNTIME.get().is_some_and(|r| !r.toggle(e, SHARE, true)) {
+    if input.is_null() || RUNTIME.get().is_some_and(|r| !r.share()) {
         return input;
     }
     let Some(text) = e.read(input) else {
@@ -26,38 +26,18 @@ extern "system" fn Java_rust_H_sanitize(e: Env, _: Obj, input: Obj) -> Obj {
     }
 }
 
-fn sim(e: Env, input: Obj, index: usize) -> Obj {
-    RUNTIME
-        .get()
-        .and_then(|r| r.sim_value(e, index))
-        .unwrap_or(input)
-}
-
-#[no_mangle]
-extern "system" fn Java_rust_H_country(e: Env, _: Obj, input: Obj) -> Obj {
-    sim(e, input, 0)
-}
-#[no_mangle]
-extern "system" fn Java_rust_H_operator(e: Env, _: Obj, input: Obj) -> Obj {
-    sim(e, input, 1)
-}
-#[no_mangle]
-extern "system" fn Java_rust_H_carrier(e: Env, _: Obj, input: Obj) -> Obj {
-    sim(e, input, 2)
-}
-
 #[no_mangle]
 extern "system" fn Java_rust_H_path(e: Env, _: Obj) -> Obj {
     match RUNTIME.get() {
-        Some(r) => e.text(&r.path(e)),
+        Some(r) => e.text(&r.cached_path()),
         None => e.text(DEFAULT_PATH),
     }
     .unwrap_or(null_mut())
 }
 
 #[no_mangle]
-extern "system" fn Java_rust_H_watermark(e: Env, _: Obj) -> bool {
-    RUNTIME.get().is_none_or(|r| r.toggle(e, WATERMARK, true))
+extern "system" fn Java_rust_H_watermark(_: Env, _: Obj) -> bool {
+    RUNTIME.get().is_none_or(Runtime::watermark)
 }
 
 #[no_mangle]
@@ -73,54 +53,6 @@ extern "system" fn Java_rust_H_getSpeed(_: Env, _: Obj) -> f32 {
 }
 
 #[no_mangle]
-extern "system" fn Java_rust_H_clear(e: Env, _: Obj, value: bool) {
-    if let Some(r) = RUNTIME.get() {
-        r.set_clear(e, value);
-    }
-}
-
-#[no_mangle]
-extern "system" fn Java_rust_H_getClear(_: Env, _: Obj) -> bool {
-    RUNTIME.get().is_some_and(Runtime::clear)
-}
-
-#[no_mangle]
-extern "system" fn Java_rust_H_restoreClear(e: Env, class: Obj, name: Obj) {
-    if Java_rust_H_getClear(e, class) {
-        post(e, name);
-    }
-}
-
-fn post(e: Env, name: Obj) -> Option<()> {
-    let name = CString::new(e.read(name)?).ok()?;
-    if !name.to_bytes().is_ascii() {
-        return None;
-    }
-    let source = e.string("")?;
-    let action = e.string("long_press")?;
-    let event = e
-        .construct(
-            &name,
-            c"(ZILjava/lang/String;Ljava/lang/String;)V",
-            &[boolean(true), int(0), source, action],
-        )
-        .or_else(|| {
-            e.construct(
-                &name,
-                c"(ILjava/lang/String;Ljava/lang/String;Z)V",
-                &[int(0), source, action, boolean(true)],
-            )
-        })?;
-    e.call(
-        event,
-        c"post",
-        c"()Lcom/ss/android/ugc/governance/eventbus/IEvent;",
-        &[],
-    )?;
-    Some(())
-}
-
-#[no_mangle]
 extern "system" fn Java_rust_H_feed(e: Env, _: Obj, list: Obj) {
     filter(e, list, false);
 }
@@ -130,87 +62,236 @@ extern "system" fn Java_rust_H_follow(e: Env, _: Obj, list: Obj) {
     filter(e, list, true);
 }
 
-fn aweme_flag(e: Env, aweme: Obj, name: &CStr) -> bool {
-    // 48.0.4 moved these predicates to Kotlin extension functions.
-    let owner = match name.to_bytes() {
-        b"isLive" => Some(c"com/ss/android/ugc/aweme/feed/model/AwemeSaaSExtKt"),
-        b"isImage" | b"isPhotoMode" => Some(c"com/ss/android/ugc/aweme/feed/model/AwemeExtKt"),
-        _ => None,
-    };
-    owner
-        .and_then(|class| {
-            e.static_bool(
-                class,
-                name,
-                c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
-                &[obj(aweme)],
+struct BatchIds {
+    aweme_cls: Option<Obj>,
+    follow_aweme: Option<FieldId>,
+    is_ad: Option<MethodId>,
+    is_promo: Option<MethodId>,
+    is_live_ext: Option<(Obj, MethodId)>,
+    is_live: Option<MethodId>,
+    is_live_replay: Option<MethodId>,
+    is_story: Option<MethodId>,
+    is_image_ext: Option<(Obj, MethodId)>,
+    is_image: Option<MethodId>,
+    is_photo_ext: Option<(Obj, MethodId)>,
+    is_photo: Option<MethodId>,
+    get_stats: Option<MethodId>,
+    get_play: Option<MethodId>,
+    get_digg: Option<MethodId>,
+    get_share_url: Option<MethodId>,
+}
+
+impl BatchIds {
+    fn resolve(e: Env, rules: &Filters) -> Self {
+        let aweme_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/Aweme");
+        let mid =
+            |cls: Option<Obj>, name: &CStr, sig: &CStr| cls.and_then(|c| e.method_id(c, name, sig));
+        let static_ext = |cls_name: &CStr, name: &CStr| {
+            let cls = e.class(cls_name)?;
+            match e.static_method_id(cls, name, c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z") {
+                Some(m) => Some((cls, m)),
+                None => {
+                    e.drop_local(cls);
+                    None
+                }
+            }
+        };
+        let is_live_ext = if rules.live {
+            static_ext(
+                c"com/ss/android/ugc/aweme/feed/model/AwemeSaaSExtKt",
+                c"isLive",
             )
-        })
-        .or_else(|| e.bool(aweme, name, c"()Z", &[]))
-        .unwrap_or(false)
+        } else {
+            None
+        };
+        let (is_image_ext, is_photo_ext) = if rules.image {
+            let ext_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeExtKt");
+            let img = ext_cls.and_then(|c| {
+                e.static_method_id(
+                    c,
+                    c"isImage",
+                    c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
+                )
+                .map(|m| (c, m))
+            });
+            let photo = ext_cls.and_then(|c| {
+                e.static_method_id(
+                    c,
+                    c"isPhotoMode",
+                    c"(Lcom/ss/android/ugc/aweme/feed/model/Aweme;)Z",
+                )
+                .map(|m| (c, m))
+            });
+            (img, photo)
+        } else {
+            (None, None)
+        };
+        let need_counts = rules.views.is_some() || rules.likes.is_some();
+        let stats_cls = if need_counts {
+            e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeStatistics")
+        } else {
+            None
+        };
+        Self {
+            aweme_cls,
+            follow_aweme: None,
+            is_ad: rules.ads.then(|| mid(aweme_cls, c"isAd", c"()Z")).flatten(),
+            is_promo: rules
+                .ads
+                .then(|| mid(aweme_cls, c"isWithPromotionalMusic", c"()Z"))
+                .flatten(),
+            is_live_ext,
+            is_live: (rules.live && is_live_ext.is_none())
+                .then(|| mid(aweme_cls, c"isLive", c"()Z"))
+                .flatten(),
+            is_live_replay: rules
+                .live
+                .then(|| mid(aweme_cls, c"isLiveReplay", c"()Z"))
+                .flatten(),
+            is_story: rules
+                .story
+                .then(|| mid(aweme_cls, c"getIsTikTokStory", c"()Z"))
+                .flatten(),
+            is_image_ext,
+            is_image: (rules.image && is_image_ext.is_none())
+                .then(|| mid(aweme_cls, c"isImage", c"()Z"))
+                .flatten(),
+            is_photo_ext,
+            is_photo: (rules.image && is_photo_ext.is_none())
+                .then(|| mid(aweme_cls, c"isPhotoMode", c"()Z"))
+                .flatten(),
+            get_stats: need_counts
+                .then(|| {
+                    mid(
+                        aweme_cls,
+                        c"getStatistics",
+                        c"()Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;",
+                    )
+                })
+                .flatten(),
+            get_play: need_counts
+                .then(|| mid(stats_cls, c"getPlayCount", c"()J"))
+                .flatten(),
+            get_digg: need_counts
+                .then(|| mid(stats_cls, c"getDiggCount", c"()J"))
+                .flatten(),
+            get_share_url: rules
+                .shop
+                .then(|| mid(aweme_cls, c"getShareUrl", c"()Ljava/lang/String;"))
+                .flatten(),
+        }
+    }
+
+    fn flag(&self, e: Env, aweme: Obj, name: &CStr) -> bool {
+        match name.to_bytes() {
+            b"isAd" => self
+                .is_ad
+                .and_then(|m| e.call_bool_id(aweme, m, &[]))
+                .unwrap_or(false),
+            b"isWithPromotionalMusic" => self
+                .is_promo
+                .and_then(|m| e.call_bool_id(aweme, m, &[]))
+                .unwrap_or(false),
+            b"isLive" => self
+                .is_live_ext
+                .and_then(|(c, m)| e.call_static_bool_id(c, m, &[obj(aweme)]))
+                .or_else(|| self.is_live.and_then(|m| e.call_bool_id(aweme, m, &[])))
+                .unwrap_or(false),
+            b"isLiveReplay" => self
+                .is_live_replay
+                .and_then(|m| e.call_bool_id(aweme, m, &[]))
+                .unwrap_or(false),
+            b"getIsTikTokStory" => self
+                .is_story
+                .and_then(|m| e.call_bool_id(aweme, m, &[]))
+                .unwrap_or(false),
+            b"isImage" => self
+                .is_image_ext
+                .and_then(|(c, m)| e.call_static_bool_id(c, m, &[obj(aweme)]))
+                .or_else(|| self.is_image.and_then(|m| e.call_bool_id(aweme, m, &[])))
+                .unwrap_or(false),
+            b"isPhotoMode" => self
+                .is_photo_ext
+                .and_then(|(c, m)| e.call_static_bool_id(c, m, &[obj(aweme)]))
+                .or_else(|| self.is_photo.and_then(|m| e.call_bool_id(aweme, m, &[])))
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
 }
 
 fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
-    let items = e.field(list, c"items", c"Ljava/util/List;").or_else(|| {
-        if following {
-            e.field(list, c"mItems", c"Ljava/util/List;")
-        } else {
-            None
-        }
-    })?;
-    let iterator = e.call(items, c"iterator", c"()Ljava/util/Iterator;", &[])?;
     let rules = RUNTIME.get().map_or_else(
         || Filters {
             ads: true,
             ..Filters::default()
         },
-        |r| r.filters(e),
+        Runtime::cached_filters,
     );
-    let mut removed = false;
-    while e.bool(iterator, c"hasNext", c"()Z", &[])? {
-        e.frame(|| {
-            let item = e.nullable(iterator, c"next", c"()Ljava/lang/Object;", &[])?;
-            if item.is_null() {
-                return Some(());
-            }
-            let aweme = if following {
-                let Some(a) = e.field(
-                    item,
-                    c"aweme",
-                    c"Lcom/ss/android/ugc/aweme/feed/model/Aweme;",
-                ) else {
-                    return Some(());
-                };
-                a
+    if !rules.any_active() {
+        return Some(());
+    }
+    e.frame(32, || {
+        let items = e.field(list, c"items", c"Ljava/util/List;").or_else(|| {
+            if following {
+                e.field(list, c"mItems", c"Ljava/util/List;")
             } else {
-                item
-            };
-            if rules.rejects(
-                |name| aweme_flag(e, aweme, name),
-                || {
-                    let stats = e.call(
-                        aweme,
-                        c"getStatistics",
-                        c"()Lcom/ss/android/ugc/aweme/feed/model/AwemeStatistics;",
-                        &[],
-                    )?;
-                    Some((
-                        e.long(stats, c"getPlayCount", c"()J", &[])?,
-                        e.long(stats, c"getDiggCount", c"()J", &[])?,
-                    ))
-                },
-                || e.read(e.call(aweme, c"getShareUrl", c"()Ljava/lang/String;", &[])?),
-            ) {
-                e.void(iterator, c"remove", c"()V", &[])?;
-                removed = true;
+                None
             }
-            Some(())
         })?;
-    }
-    if removed && RUNTIME.get().is_some_and(|r| r.toggle(e, DEBUG, false)) {
-        e.log("Filtered feed items");
-    }
-    Some(())
+        let iterator = e.call(items, c"iterator", c"()Ljava/util/Iterator;", &[])?;
+        let iter_cls = e.class_of(iterator)?;
+        let has_next = e.method_id(iter_cls, c"hasNext", c"()Z")?;
+        let next = e.method_id(iter_cls, c"next", c"()Ljava/lang/Object;")?;
+        let remove = e.method_id(iter_cls, c"remove", c"()V")?;
+        let mut ids = BatchIds::resolve(e, &rules);
+        if ids.aweme_cls.is_none() {
+            return Some(());
+        }
+        while e.call_bool_id(iterator, has_next, &[])? {
+            e.frame(16, || {
+                let item = e.call_nullable_id(iterator, next, &[])?;
+                if item.is_null() {
+                    return Some(());
+                }
+                let aweme = if following {
+                    if ids.follow_aweme.is_none() {
+                        if let Some(cls) = e.class_of(item) {
+                            ids.follow_aweme = e.field_id(
+                                cls,
+                                c"aweme",
+                                c"Lcom/ss/android/ugc/aweme/feed/model/Aweme;",
+                            );
+                        }
+                    }
+                    let Some(fid) = ids.follow_aweme else {
+                        return Some(());
+                    };
+                    let Some(a) = e.get_obj_field(item, fid) else {
+                        return Some(());
+                    };
+                    a
+                } else {
+                    item
+                };
+                if rules.rejects(
+                    |name| ids.flag(e, aweme, name),
+                    || {
+                        let stats = e.call_obj_id(aweme, ids.get_stats?, &[])?;
+                        Some((
+                            e.call_long_id(stats, ids.get_play?, &[])?,
+                            e.call_long_id(stats, ids.get_digg?, &[])?,
+                        ))
+                    },
+                    || e.read(e.call_obj_id(aweme, ids.get_share_url?, &[])?),
+                ) {
+                    e.call_void_id(iterator, remove, &[])?;
+                }
+                Some(())
+            })?;
+        }
+        Some(())
+    })
 }
 
 #[no_mangle]

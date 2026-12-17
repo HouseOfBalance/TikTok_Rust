@@ -16,7 +16,7 @@ impl Links {
                     _ => continue,
                 };
                 let sig = match edit.refs.get(&(pc + 1)) {
-                    Some(Binding::Method(sig)) => sig.clone(),
+                    Some(sig) if op != 0x54 => sig.clone(),
                     Some(_) => bail!("invalid invoke binding"),
                     None if op == 0x54 => dex.field(w[1])?,
                     None => dex.method(w[1])?,

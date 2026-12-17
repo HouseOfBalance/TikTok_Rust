@@ -126,17 +126,12 @@ impl Pool {
         let mut text = vec![];
         let mut desc = vec![];
         let mut sigs = BTreeMap::new();
-        for b in edits.iter().flat_map(|e| e.refs.values()) {
-            match b {
-                Binding::String(s) => text.push(key(s)),
-                Binding::Method(s) => {
-                    let f = Signature::parse(s)?;
-                    desc.extend([f.class, f.ret]);
-                    desc.extend(f.args.iter().copied());
-                    text.extend([key(f.name), key(&f.shorty())]);
-                    sigs.insert(s, f);
-                }
-            }
+        for s in edits.iter().flat_map(|e| e.refs.values()) {
+            let f = Signature::parse(s)?;
+            desc.extend([f.class, f.ret]);
+            desc.extend(f.args.iter().copied());
+            text.extend([key(f.name), key(&f.shorty())]);
+            sigs.insert(s, f);
         }
         text.extend(desc.iter().map(|s| key(s)));
         let strings = Table::merge(d.section(1).count, text, |i| utf16(d.raw_string(i)?.1))?;
@@ -189,11 +184,8 @@ impl Pool {
             bindings,
         })
     }
-    pub fn resolve(&self, b: &Binding) -> u32 {
-        match b {
-            Binding::Method(s) => self.bindings[s],
-            Binding::String(s) => self.strings.ids[&key(s)],
-        }
+    pub fn resolve(&self, sig: &str) -> u32 {
+        self.bindings[sig]
     }
 }
 #[cfg(test)]

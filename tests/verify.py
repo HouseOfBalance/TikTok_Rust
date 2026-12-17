@@ -47,7 +47,7 @@ def verify(root, source):
     verify_invalid_dispatch(root, source)
     output = root / "patched.apk"
     key = root / "local.key"
-    args = ["--patches", "all", "--sim", "vn", "45201", "Sample"]
+    args = ["--patches", "all"]
     print(run(CLI, "inspect", source, *args))
     print(run(CLI, "patch", source, output, "--key", key, *args))
     result = run(JAVA, "-jar", TOOLS / "lib/apksigner.jar", "verify", "--verbose", output)
@@ -61,7 +61,7 @@ def verify(root, source):
         assert apk.testzip() is None
         for name in ("assets/stream.bin", "assets/decompressed.txt"):
             assert apk.getinfo(name).CRC == original.getinfo(name).CRC
-        assert b"country=vn\noperator=45201\ncarrier=Sample" in apk.read("assets/rust.cfg")
+        assert b"feed=1\ndownload=1\nshare=1\n" == apk.read("assets/rust.cfg")
         for abi in ("arm64-v8a", "armeabi-v7a"):
             lib = apk.getinfo(f"lib/{abi}/libtiktok_core.so")
             raw.seek(lib.header_offset + 26)
@@ -80,13 +80,12 @@ def verify(root, source):
         first = body.split(f"BaseListFragmentPanel.{name}:", 1)[1].splitlines()[1]
         assert "invoke-virtual/range" in first and getter in first, first
     assert body.count("PlayerController;.applyRate:(F)V") == 2
-    for method in ("country", "operator", "carrier", "sanitize", "feed", "follow", "wrap",
-                   "init", "getSpeed", "speed", "watermark", "path", "restoreClear",
-                   "clear", "redirect", "context"):
+    for method in ("sanitize", "feed", "follow", "wrap", "init",
+                   "getSpeed", "speed", "watermark", "path", "redirect", "context"):
         assert f"Lrust/H;.{method}:" in body, method
     assert "loadLibrary" in dump("classes2.dex")
 
-    # Exercise native ABI selection, compressed input libraries and stored media.
+    # Exercise native ABI selection, stored alignment (when extractNativeLibs is unset) and stored media.
     with ZipFile(source, "a") as apk:
         for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "x86"):
             apk.writestr(f"lib/{abi}/libsample.so", b"sample" * 128, ZIP_DEFLATED)
@@ -115,21 +114,7 @@ def verify(root, source):
                 start = info.header_offset + 30 + sum(struct.unpack("<HH", raw.read(4)))
                 assert start % (16384 if name in libs else 4) == 0
                 assert info.compress_type == ZIP_STORED
-
-    # A Manager APK exposes only a subset to the JVM patcher. Only the originals
-    # should be consumed here. A bogus visible DEX makes that distinction observable.
-    manager = root / "reduced.apk"
-    with ZipFile(source) as original, ZipFile(manager, "w") as reduced:
-        reduced.writestr("AndroidManifest.xml", original.read("AndroidManifest.xml"))
-        reduced.writestr("classes.dex", b"not the original")
-        reduced.writestr("assets/revanced/dex/classes.dex", original.read("classes.dex"))
-        reduced.writestr("META-INF/OLD.RSA", b"obsolete")
-    restored = root / "restored.apk"
-    run(CLI, "patch", manager, restored, "--key", key, "--patches", "login,seekbar")
-    with ZipFile(restored) as apk:
-        assert set(apk.namelist()) == {"AndroidManifest.xml", "classes.dex"}
-        assert apk.read("classes.dex").startswith(b"dex\n")
-    print("Verified standard, slim and Manager APKs, v2 signing, resources, hooks and ARM alignment.")
+    print("Verified standard and slim APKs, v2 signing, resources, hooks and ARM alignment.")
 
 
 if __name__ == "__main__":

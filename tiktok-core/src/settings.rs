@@ -1,5 +1,5 @@
 #![allow(non_snake_case)]
-use crate::{jni::*, parse_range, preferences::*, valid_path, valid_sim, CARRIER, ISO, MCC_MNC};
+use crate::{jni::*, parse_range, preferences::*, valid_path};
 
 const OPEN: i32 = 0x009f00;
 const SAVE: i32 = OPEN + 1;
@@ -117,7 +117,6 @@ enum Field {
     Toggle(bool),
     Range,
     Path,
-    Sim(usize, &'static str),
 }
 
 struct Section {
@@ -148,15 +147,6 @@ impl Runtime {
                     (PATH, "Folder under DCIM, Movies or Pictures", Path),
                 ],
             }),
-            self.config.sim.as_ref().map(|_|Section {
-                title: "SIM information",
-                fields: &[
-                    (SIM,"Use custom SIM information",Toggle(true)),
-                    (ISO,"Country ISO code",Sim(0,"Enter two lowercase letters, such as us.")),
-                    (MCC_MNC,"Operator code (MCC/MNC)",Sim(1,"Enter five or six digits.")),
-                    (CARRIER,"Operator name",Sim(2,"Use 1–32 English letters, digits, spaces, periods, underscores or hyphens.")),
-                ],
-            }),
             self.config.share.then_some(Section {
                 title: "Sharing",
                 fields: &[(
@@ -164,10 +154,6 @@ impl Runtime {
                     "Remove query parameters from shared links",
                     Toggle(true),
                 )],
-            }),
-            Some(Section {
-                title: "Diagnostics",
-                fields: &[(DEBUG, "Log feed filtering to Android", Toggle(false))],
             }),
         ]
         .into_iter()
@@ -199,8 +185,6 @@ fn init(e: Env, activity: Obj) -> Option<()> {
     let pad = int(unit * 2);
     e.void(form, c"setPadding", c"(IIII)V", &[pad; 4])?;
     label(e, activity, form, TITLE, 24.)?;
-    // Show saved input even when the switch is off.
-    let sim = r.config.sim_settings(true, |key| r.text(e, key));
     let mut id = SAVE;
     for section in r.sections() {
         let title = label(e, activity, form, section.title, 20.)?;
@@ -212,7 +196,7 @@ fn init(e: Env, activity: Obj) -> Option<()> {
         )?;
         for (key, title, kind) in section.fields {
             id += 1;
-            e.frame(|| {
+            e.frame(32, || {
                 let widget = match kind {
                     Field::Toggle(default) => {
                         let toggle = view(e, activity, c"android/widget/Switch")?;
@@ -225,16 +209,12 @@ fn init(e: Env, activity: Obj) -> Option<()> {
                         )?;
                         toggle
                     }
-                    Field::Range | Field::Path | Field::Sim(..) => {
+                    Field::Range | Field::Path => {
                         let caption = label(e, activity, form, title, 16.)?;
                         e.void(caption, c"setLabelFor", c"(I)V", &[int(id)])?;
                         let input = view(e, activity, c"android/widget/EditText")?;
                         let (hint, value) = match kind {
-                            Field::Path => (DEFAULT_PATH, r.path(e)),
-                            Field::Sim(index, _) => (
-                                r.config.sim.as_ref()?.get(*index)?.as_str(),
-                                sim.as_ref()?.get(*index)?.clone(),
-                            ),
+                            Field::Path => (DEFAULT_PATH, r.read_path(e)),
                             _ => (
                                 "100-5000 or blank for all",
                                 r.text(e, key)
@@ -290,14 +270,10 @@ fn save(e: Env, form: Obj) -> Option<()> {
         let v = e.call(form, c"findViewById", c"(I)Landroid/view/View;", &[int(id)])?;
         match kind {
             Field::Toggle(_) => editor.toggle(key, e.bool(v, c"isChecked", c"()Z", &[])?)?,
-            Field::Range | Field::Path | Field::Sim(..) => {
+            Field::Range | Field::Path => {
                 let editable = e.call(v, c"getText", c"()Landroid/text/Editable;", &[])?;
                 let raw = e.read(e.call(editable, c"toString", c"()Ljava/lang/String;", &[])?)?;
-                let value = if matches!(kind, Field::Sim(..)) {
-                    raw.as_str()
-                } else {
-                    raw.trim()
-                };
+                let value = raw.trim();
                 let value = match kind {
                     Field::Range if value.is_empty() => ALL,
                     Field::Range if parse_range(value).is_none() => {
@@ -306,9 +282,6 @@ fn save(e: Env, form: Obj) -> Option<()> {
                     Field::Path if !valid_path(value) => {
                         return error(e, v, "Use a subfolder such as DCIM/TikTok.")
                     }
-                    Field::Sim(_, message) if !valid_sim(key, value) => {
-                        return error(e, v, message)
-                    }
                     _ => value,
                 };
                 editor.string(key, e.text(value)?)?;
@@ -316,7 +289,7 @@ fn save(e: Env, form: Obj) -> Option<()> {
         }
     }
     editor.apply()?;
-    r.refresh_sim(e);
+    r.refresh(e);
     Some(())
 }
 
