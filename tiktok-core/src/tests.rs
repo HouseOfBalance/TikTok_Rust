@@ -243,21 +243,64 @@ fn settings_and_profile_tab_filters_drop_only_requested_items() {
     ] {
         assert!(!hooks::hide_settings_key(kept), "should keep {kept}");
     }
+    // Keep ONLY Đã đăng (0), Tim (2), Lưu (6); strip Private (10), Showcase (12), Store (14), Repost (15), etc.
+    for kept in [0, 2, 6] {
+        assert!(
+            hooks::keep_profile_tab_id(kept),
+            "should keep tab id {kept}"
+        );
+    }
+    for hidden in [3, 4, 10, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22] {
+        assert!(
+            !hooks::keep_profile_tab_id(hidden),
+            "should hide tab id {hidden}"
+        );
+    }
     for hidden in [
         "profile_tab_repost",
         "profile_tab_private",
         "profile_tab_ecommerce_showcase",
         "profile_tab_ecommerce_store",
+        "profile_tab_music",
+        "profile_tab_sticker_store",
     ] {
-        assert!(hooks::hide_profile_tab(hidden), "should hide {hidden}");
+        assert!(
+            !hooks::keep_profile_tab_name(hidden),
+            "should hide {hidden}"
+        );
     }
     for kept in [
         "profile_tab_public_post",
         "profile_tab_favorite",
         "profile_tab_like",
     ] {
-        assert!(!hooks::hide_profile_tab(kept), "should keep {kept}");
+        assert!(hooks::keep_profile_tab_name(kept), "should keep {kept}");
     }
+}
+
+#[test]
+fn dock_aligns_cleanly_inside_stock_bottom_bar() {
+    use crate::dock::compute_dock_bounds;
+
+    // Galaxy Note 10 Lite (1440x3200, density=3.6, gesture nav #osm at 2970..3146)
+    let (h, margin) = compute_dock_bounds(3200, 2970, 176, 3.6);
+    let top = 3200 - margin - h;
+    let bottom = 3200 - margin;
+    assert!(top >= 2975, "dock top {top} must clear seekbar at 2969");
+    assert!(
+        bottom <= 3146,
+        "dock bottom {bottom} must stay above gesture inset"
+    );
+
+    // 3-button nav phone (1080x2400, density=3.0, #osm at 2110..2256)
+    let (h3, margin3) = compute_dock_bounds(2400, 2110, 146, 3.0);
+    let top3 = 2400 - margin3 - h3;
+    let bottom3 = 2400 - margin3;
+    assert!(top3 >= 2114, "dock top {top3} must clear seekbar at 2110");
+    assert!(
+        bottom3 <= 2256,
+        "dock bottom {bottom3} must stay above 3-button nav"
+    );
 }
 
 #[test]

@@ -88,15 +88,17 @@ pub(crate) fn hide_settings_key(key: &str) -> bool {
     )
 }
 
-pub(crate) fn hide_profile_tab(name: &str) -> bool {
+// TikTok 48.0.4 profile tab type IDs (verified in LX/0NGh;->LIZIZ):
+// 0 = public_post (Đã đăng), 2 = like (Tim), 6 = favorite (Lưu).
+// All other tabs (10 private, 12 showcase, 14 store, 15 repost, 16 sticker store, etc.) are stripped.
+pub(crate) fn keep_profile_tab_id(id: i32) -> bool {
+    matches!(id, 0 | 2 | 6)
+}
+
+pub(crate) fn keep_profile_tab_name(name: &str) -> bool {
     matches!(
         name,
-        "profile_tab_repost"
-            | "profile_tab_private"
-            | "profile_tab_ecommerce_showcase"
-            | "profile_tab_ecommerce_store"
-            | "profile_tab_sticker_store"
-            | "profile_tab_business_page"
+        "profile_tab_public_post" | "profile_tab_like" | "profile_tab_favorite"
     )
 }
 
@@ -135,12 +137,27 @@ extern "system" fn Java_rust_H_settingsList(e: Env, _: Obj, list: Obj) {
 
 #[no_mangle]
 extern "system" fn Java_rust_H_profileTabs(e: Env, _: Obj, list: Obj) {
-    let _ = filter_list_by(e, list, |e, item| {
-        let name = e
-            .field(item, c"componentName", c"Ljava/lang/String;")
-            .or_else(|| e.field(item, c"componentId", c"Ljava/lang/String;"))
-            .and_then(|s| e.read(s));
-        name.is_some_and(|n| hide_profile_tab(&n))
+    let _ = e.frame(8, || {
+        let int_cls = e.class(c"java/lang/Integer");
+        let int_val = int_cls.and_then(|c| e.method_id(c, c"intValue", c"()I"));
+        let _ = filter_list_by(e, list, |e, item| {
+            if let (Some(cls), Some(mid)) = (int_cls, int_val) {
+                if e.instance_of(item, cls) {
+                    return e
+                        .call_int_id(item, mid, &[])
+                        .is_some_and(|id| !keep_profile_tab_id(id));
+                }
+            }
+            let name = e
+                .field(item, c"componentName", c"Ljava/lang/String;")
+                .or_else(|| e.field(item, c"componentId", c"Ljava/lang/String;"))
+                .and_then(|s| e.read(s));
+            name.is_some_and(|n| !keep_profile_tab_name(&n))
+        });
+        if let Some(cls) = int_cls {
+            e.drop_local(cls);
+        }
+        Some(())
     });
 }
 

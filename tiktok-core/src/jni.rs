@@ -236,6 +236,14 @@ impl Env {
         Some(arr)
     }
 
+    pub fn read_int_array(self, arr: Obj, out: &mut [i32]) -> bool {
+        let Ok(len) = i32::try_from(out.len()) else {
+            return false;
+        };
+        jni!(self, GetIntArrayRegion, arr, 0, len, out.as_mut_ptr());
+        self.checked(()).is_some()
+    }
+
     pub fn density(self, context: Obj) -> Option<f32> {
         let res = self.call(
             context,

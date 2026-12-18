@@ -21,15 +21,76 @@ const ACTION_CANCEL: i32 = 3;
 const ANIM_STEP_MS: i64 = 16;
 const CHROME_SYNC_MS: i64 = 450;
 
-// Liquid Glass palette (frosted dark capsule + luminous specular rim + water-drop lens).
-const GLASS_TOP: i32 = 0xC41C212E_u32 as i32;
-const GLASS_BOT: i32 = 0xD80D1018_u32 as i32;
-const GLASS_RIM: i32 = 0x58FFFFFF_u32 as i32;
-const DROP_TOP: i32 = 0x52FFFFFF_u32 as i32;
-const DROP_BOT: i32 = 0x26CBD5E1_u32 as i32;
-const DROP_RIM: i32 = 0x99FFFFFF_u32 as i32;
-const TAB_ACTIVE: i32 = 0xFFFFFFFF_u32 as i32;
-const TAB_IDLE: i32 = 0xA8CBD5E1_u32 as i32;
+// Adaptive crystal Liquid Glass palettes (zero elevation mud, ultra-low fill alpha + bright specular rim).
+struct GlassPalette {
+    glass: [i32; 3],
+    glass_rim: i32,
+    drop: [i32; 3],
+    drop_rim: i32,
+    tab_active: i32,
+    tab_idle: i32,
+    shadow: i32,
+}
+
+const DARK_GLASS: GlassPalette = GlassPalette {
+    glass: [
+        0x2EFFFFFF_u32 as i32,
+        0x1A0F1420_u32 as i32,
+        0x2C0A0D16_u32 as i32,
+    ],
+    glass_rim: 0x6EFFFFFF_u32 as i32,
+    drop: [
+        0x4EFFFFFF_u32 as i32,
+        0x24FFFFFF_u32 as i32,
+        0x1ACBD5E1_u32 as i32,
+    ],
+    drop_rim: 0xB8FFFFFF_u32 as i32,
+    tab_active: 0xFFFFFFFF_u32 as i32,
+    tab_idle: 0xCCFFFFFF_u32 as i32,
+    shadow: 0x88000000_u32 as i32,
+};
+
+const LIGHT_GLASS: GlassPalette = GlassPalette {
+    glass: [
+        0x200F172A_u32 as i32,
+        0x160F172A_u32 as i32,
+        0x280F172A_u32 as i32,
+    ],
+    glass_rim: 0x380F172A_u32 as i32,
+    drop: [
+        0xCCFFFFFF_u32 as i32,
+        0x8CFFFFFF_u32 as i32,
+        0x9EE2E8F0_u32 as i32,
+    ],
+    drop_rim: 0xF0FFFFFF_u32 as i32,
+    tab_active: 0xFF0F172A_u32 as i32,
+    tab_idle: 0xCC1E293B_u32 as i32,
+    shadow: 0,
+};
+
+fn palette(light: bool) -> &'static GlassPalette {
+    if light {
+        &LIGHT_GLASS
+    } else {
+        &DARK_GLASS
+    }
+}
+
+// Compute sleek (dock_h, bottom_margin) seated cleanly inside stock #osm below video caption & seekbar.
+pub(crate) fn compute_dock_bounds(
+    decor_h: i32,
+    bar_y: i32,
+    bar_h: i32,
+    density: f32,
+) -> (i32, i32) {
+    let min_h = dp(density, 38.0);
+    let max_h = dp(density, 44.0);
+    let dock_h = (bar_h - dp(density, 8.0)).clamp(min_h, max_h);
+    let inset_below = (decor_h - (bar_y + bar_h)).max(0);
+    let slack = (bar_h - dock_h).max(0);
+    let bottom_margin = inset_below + (slack / 3).max(dp(density, 2.0));
+    (dock_h, bottom_margin)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DropletState {
@@ -176,6 +237,10 @@ struct DockState {
     density: f32,
     pad_px: f32,
     dock_w_px: f32,
+    dock_h_px: i32,
+    bottom_margin_px: i32,
+    night_mode: bool,
+    light_mode: bool,
     animating: bool,
     last_tick_ms: i64,
     next_sync_ms: i64,
@@ -191,8 +256,12 @@ static DOCK: Mutex<DockState> = Mutex::new(DockState {
     stock_bar: None,
     stock_tabs: [None; TAB_COUNT],
     density: 2.5,
-    pad_px: 12.0,
+    pad_px: 10.0,
     dock_w_px: 900.0,
+    dock_h_px: 105,
+    bottom_margin_px: 45,
+    night_mode: false,
+    light_mode: false,
     animating: false,
     last_tick_ms: 0,
     next_sync_ms: 0,
@@ -234,16 +303,8 @@ fn drop_refs(e: Env, s: &mut DockState) {
     }
 }
 
-fn set_gradient_bg(
-    e: Env,
-    view: Obj,
-    top: i32,
-    bottom: i32,
-    stroke: i32,
-    radius: f32,
-    stroke_w: i32,
-) {
-    let Some(colors) = e.int_array(&[top, bottom]) else {
+fn set_gradient_bg(e: Env, view: Obj, stops: &[i32; 3], stroke: i32, radius: f32, stroke_w: i32) {
+    let Some(colors) = e.int_array(stops) else {
         return;
     };
     let Some(orient) = e.static_field(
@@ -277,6 +338,55 @@ fn set_gradient_bg(
     e.drop_local(bg);
 }
 
+fn apply_glass_theme(
+    e: Env,
+    dock: Obj,
+    drop: Obj,
+    dock_h: i32,
+    pad: i32,
+    density: f32,
+    light: bool,
+) {
+    let p = palette(light);
+    let stroke_w = dp(density, 1.0).max(1);
+    let drop_h = (dock_h - pad * 2).max(1);
+    set_gradient_bg(
+        e,
+        dock,
+        &p.glass,
+        p.glass_rim,
+        dock_h as f32 * 0.5,
+        stroke_w,
+    );
+    set_gradient_bg(e, drop, &p.drop, p.drop_rim, drop_h as f32 * 0.5, stroke_w);
+}
+
+fn is_night_mode(e: Env, ctx: Obj) -> bool {
+    let Some(res) = e.call(
+        ctx,
+        c"getResources",
+        c"()Landroid/content/res/Resources;",
+        &[],
+    ) else {
+        return false;
+    };
+    let night = e
+        .call(
+            res,
+            c"getConfiguration",
+            c"()Landroid/content/res/Configuration;",
+            &[],
+        )
+        .and_then(|cfg| {
+            let mode = e.int_field(cfg, c"uiMode");
+            e.drop_local(cfg);
+            mode
+        })
+        .is_some_and(|m| (m & 0x30) == 0x20);
+    e.drop_local(res);
+    night
+}
+
 fn res_id(e: Env, ctx: Obj, name: &str, kind: &str, pkg: &str) -> i32 {
     let Some(res) = e.call(
         ctx,
@@ -299,25 +409,15 @@ fn res_id(e: Env, ctx: Obj, name: &str, kind: &str, pkg: &str) -> i32 {
     id
 }
 
-fn nav_bar_height(e: Env, ctx: Obj, density: f32) -> i32 {
-    let id = res_id(e, ctx, "navigation_bar_height", "dimen", "android");
-    if id != 0 {
-        if let Some(res) = e.call(
-            ctx,
-            c"getResources",
-            c"()Landroid/content/res/Resources;",
-            &[],
-        ) {
-            let px = e
-                .int(res, c"getDimensionPixelSize", c"(I)I", &[int(id)])
-                .unwrap_or(0);
-            e.drop_local(res);
-            if px > 0 {
-                return px.clamp(dp(density, 12.0), dp(density, 52.0));
-            }
-        }
-    }
-    dp(density, 20.0)
+fn view_window_y(e: Env, view: Obj) -> Option<i32> {
+    let arr = e.int_array(&[0, 0])?;
+    let ok = e
+        .void(view, c"getLocationInWindow", c"([I)V", &[obj(arr)])
+        .is_some();
+    let mut loc = [0i32; 2];
+    let read = ok && e.read_int_array(arr, &mut loc);
+    e.drop_local(arr);
+    read.then_some(loc[1])
 }
 
 fn screen_width(e: Env, ctx: Obj, density: f32) -> i32 {
@@ -354,30 +454,15 @@ fn find_by_res_name(e: Env, root: Obj, ctx: Obj, pkg: &str, name: &str) -> Optio
     e.call(root, c"findViewById", c"(I)Landroid/view/View;", &[int(id)])
 }
 
-fn hide_text_recursive(e: Env, view: Obj, depth: u8) {
-    if view.is_null() || depth > 8 {
-        return;
-    }
-    if let Some(tv_cls) = e.class(c"android/widget/TextView") {
-        let is_tv = e.instance_of(view, tv_cls);
-        e.drop_local(tv_cls);
-        if is_tv {
-            e.void(view, c"setAlpha", c"(F)V", &[float(0.0)]);
-            return;
-        }
-    }
-    if let Some(vg_cls) = e.class(c"android/view/ViewGroup") {
-        let is_vg = e.instance_of(view, vg_cls);
-        e.drop_local(vg_cls);
-        if !is_vg {
-            return;
-        }
-        let count = e.int(view, c"getChildCount", c"()I", &[]).unwrap_or(0);
-        for i in 0..count.min(12) {
-            if let Some(child) = e.call(view, c"getChildAt", c"(I)Landroid/view/View;", &[int(i)]) {
-                hide_text_recursive(e, child, depth + 1);
-                e.drop_local(child);
-            }
+fn hide_top_bar(e: Env, top_bar: Obj) {
+    // Parent alpha = 0 hides "Đề xuất", its white underline indicator, Live, and Search icons
+    // visually while keeping visibility == VISIBLE so Live (left) and Search (right) stay clickable.
+    e.void(top_bar, c"setAlpha", c"(F)V", &[float(0.0)]);
+    let count = e.int(top_bar, c"getChildCount", c"()I", &[]).unwrap_or(0);
+    for i in 0..count.min(12) {
+        if let Some(child) = e.call(top_bar, c"getChildAt", c"(I)Landroid/view/View;", &[int(i)]) {
+            e.void(child, c"setAlpha", c"(F)V", &[float(0.0)]);
+            e.drop_local(child);
         }
     }
 }
@@ -445,17 +530,12 @@ fn sync_chrome(e: Env, decor: Obj) {
             .call(ctx, c"getPackageName", c"()Ljava/lang/String;", &[])
             .and_then(|s| e.read(s))?;
 
-        // 1. Top bar: hide "Đề xuất" label while keeping it active; make Live (kf4) & Search (kf7) invisible but clickable.
+        // 1. Top bar (#v3t): hide "Đề xuất", underline bar, Live & Search icons visually while keeping icons clickable.
         if let Some(top_bar) = find_by_res_name(e, decor, ctx, &pkg, "v3t") {
-            hide_text_recursive(e, top_bar, 0);
+            hide_top_bar(e, top_bar);
             e.drop_local(top_bar);
         }
-        for icon_id in ["kf4", "kf7"] {
-            if let Some(icon) = find_by_res_name(e, decor, ctx, &pkg, icon_id) {
-                e.void(icon, c"setAlpha", c"(F)V", &[float(0.0)]);
-                e.drop_local(icon);
-            }
-        }
+        let night_mode = is_night_mode(e, ctx);
 
         // 2. Hide stock bottom bar divider (cv1) and stock tab bar (osm) visually while capturing its 4 real tabs.
         if let Some(div) = find_by_res_name(e, decor, ctx, &pkg, "cv1") {
@@ -516,7 +596,32 @@ fn sync_chrome(e: Env, decor: Obj) {
                     }
                 }
             }
+            let bar_h = e.int(bar, c"getHeight", c"()I", &[]).unwrap_or(0);
+            let decor_h = e.int(decor, c"getHeight", c"()I", &[]).unwrap_or(0);
+            let bar_y = if stock_visible && bar_h > 0 && decor_h > bar_h {
+                view_window_y(e, bar).filter(|&y| y > decor_h / 2 && y + bar_h <= decor_h + 4)
+            } else {
+                None
+            };
+
+            struct SyncVisual {
+                dock: Obj,
+                drop: Obj,
+                tabs: [Option<Obj>; TAB_COUNT],
+                active: usize,
+                dock_w: i32,
+                dock_h: i32,
+                margin: i32,
+                pad: i32,
+                density: f32,
+                light: bool,
+                relayout: bool,
+                restyle_tabs: bool,
+            }
+            let mut visual: Option<SyncVisual> = None;
+
             if let Ok(mut s) = DOCK.lock() {
+                s.night_mode = night_mode;
                 if let Some(old) = s.stock_bar.replace(e.global(bar).unwrap_or(null_mut())) {
                     if !old.is_null() {
                         e.drop_global(old);
@@ -534,10 +639,43 @@ fn sync_chrome(e: Env, decor: Obj) {
                         }
                     }
                 }
+                let mut tab_changed = false;
                 if let Some(sel) = selected_slot {
                     if !s.droplet.dragging && s.droplet.active != sel {
                         s.droplet.snap_to(sel);
                         s.animating = true;
+                        tab_changed = true;
+                    }
+                }
+                let want_light = s.droplet.active != 0 && !s.night_mode;
+                let theme_changed = want_light != s.light_mode;
+                s.light_mode = want_light;
+
+                let mut need_relayout = false;
+                if let Some(by) = bar_y {
+                    let (new_h, new_margin) = compute_dock_bounds(decor_h, by, bar_h, s.density);
+                    if new_h != s.dock_h_px || new_margin != s.bottom_margin_px {
+                        s.dock_h_px = new_h;
+                        s.bottom_margin_px = new_margin;
+                        need_relayout = true;
+                    }
+                }
+                if need_relayout || theme_changed || tab_changed {
+                    if let (Some(dock), Some(drop)) = (s.dock, s.drop) {
+                        visual = Some(SyncVisual {
+                            dock,
+                            drop,
+                            tabs: s.tabs,
+                            active: s.droplet.active,
+                            dock_w: s.dock_w_px as i32,
+                            dock_h: s.dock_h_px,
+                            margin: s.bottom_margin_px,
+                            pad: s.pad_px as i32,
+                            density: s.density,
+                            light: s.light_mode,
+                            relayout: need_relayout,
+                            restyle_tabs: theme_changed || tab_changed,
+                        });
                     }
                 }
                 if let Some(dock) = s.dock {
@@ -549,13 +687,58 @@ fn sync_chrome(e: Env, decor: Obj) {
                     e.drop_local(local);
                 }
             }
+            if let Some(v) = visual {
+                if v.relayout {
+                    let slot_w = ((v.dock_w - v.pad * 2) / TAB_COUNT as i32).max(1);
+                    let drop_h = (v.dock_h - v.pad * 2).max(1);
+                    if let Some(dock_lp) = e.construct(
+                        c"android/widget/FrameLayout$LayoutParams",
+                        c"(III)V",
+                        &[int(v.dock_w), int(v.dock_h), int(GRAVITY_BOTTOM_CENTER)],
+                    ) {
+                        e.void(
+                            dock_lp,
+                            c"setMargins",
+                            c"(IIII)V",
+                            &[int(0), int(0), int(0), int(v.margin)],
+                        );
+                        e.void(
+                            v.dock,
+                            c"setLayoutParams",
+                            c"(Landroid/view/ViewGroup$LayoutParams;)V",
+                            &[obj(dock_lp)],
+                        );
+                        e.drop_local(dock_lp);
+                    }
+                    if let Some(drop_lp) = e.construct(
+                        c"android/widget/FrameLayout$LayoutParams",
+                        c"(III)V",
+                        &[int(slot_w), int(drop_h), int(GRAVITY_LEFT_CENTER_V)],
+                    ) {
+                        e.void(
+                            v.drop,
+                            c"setLayoutParams",
+                            c"(Landroid/view/ViewGroup$LayoutParams;)V",
+                            &[obj(drop_lp)],
+                        );
+                        e.drop_local(drop_lp);
+                    }
+                }
+                apply_glass_theme(e, v.dock, v.drop, v.dock_h, v.pad, v.density, v.light);
+                if v.restyle_tabs {
+                    update_tab_styles(e, &v.tabs, v.active, v.light);
+                }
+            }
             e.drop_local(bar);
         }
         Some(())
     });
 }
 
-fn update_tab_styles(e: Env, tabs: &[Option<Obj>; TAB_COUNT], active: usize) {
+fn update_tab_styles(e: Env, tabs: &[Option<Obj>; TAB_COUNT], active: usize, light: bool) {
+    let p = palette(light);
+    let shadow_r = if p.shadow != 0 { 3.0f32 } else { 0.0f32 };
+    let shadow_dy = if p.shadow != 0 { 1.0f32 } else { 0.0f32 };
     for (i, tab) in tabs.iter().enumerate() {
         let Some(v) = *tab else { continue };
         let on = i == active;
@@ -563,7 +746,7 @@ fn update_tab_styles(e: Env, tabs: &[Option<Obj>; TAB_COUNT], active: usize) {
             v,
             c"setTextColor",
             c"(I)V",
-            &[int(if on { TAB_ACTIVE } else { TAB_IDLE })],
+            &[int(if on { p.tab_active } else { p.tab_idle })],
         );
         e.void(
             v,
@@ -571,7 +754,13 @@ fn update_tab_styles(e: Env, tabs: &[Option<Obj>; TAB_COUNT], active: usize) {
             c"(Landroid/graphics/Typeface;I)V",
             &[obj(null_mut()), int(if on { 1 } else { 0 })],
         );
-        let scale = if on { 1.03 } else { 0.96 };
+        e.void(
+            v,
+            c"setShadowLayer",
+            c"(FFFI)V",
+            &[float(shadow_r), float(0.0), float(shadow_dy), int(p.shadow)],
+        );
+        let scale = if on { 1.0 } else { 0.96 };
         e.void(v, c"setScaleX", c"(F)V", &[float(scale)]);
         e.void(v, c"setScaleY", c"(F)V", &[float(scale)]);
     }
@@ -600,14 +789,15 @@ fn schedule_tick(e: Env, view: Obj, delay_ms: i64) {
 fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
     let density = e.density(activity).unwrap_or(2.5);
     let sw = screen_width(e, activity, density);
-    let dock_w = (sw - dp(density, 32.0))
-        .min(dp(density, 356.0))
-        .max(dp(density, 260.0));
-    let dock_h = dp(density, 54.0);
-    let pad = dp(density, 5.0);
+    let dock_w = (sw - dp(density, 20.0))
+        .min(dp(density, 388.0))
+        .max(dp(density, 280.0));
+    let dock_h = dp(density, 42.0);
+    let pad = dp(density, 4.0);
     let slot_w = ((dock_w - pad * 2) / TAB_COUNT as i32).max(1);
     let drop_h = dock_h - pad * 2;
-    let bottom_margin = nav_bar_height(e, activity, density) + dp(density, 10.0);
+    let bottom_margin = dp(density, 18.0);
+    let night_mode = is_night_mode(e, activity);
 
     let dock = e.construct(
         c"android/widget/FrameLayout",
@@ -621,18 +811,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         c"(IIII)V",
         &[int(pad), int(pad), int(pad), int(pad)],
     );
-    e.void(dock, c"setElevation", c"(F)V", &[float(density * 14.0)]);
-    e.void(dock, c"setClipToOutline", c"(Z)V", &[boolean(true)]);
     e.void(dock, c"setClickable", c"(Z)V", &[boolean(true)]);
-    set_gradient_bg(
-        e,
-        dock,
-        GLASS_TOP,
-        GLASS_BOT,
-        GLASS_RIM,
-        dock_h as f32 * 0.5,
-        dp(density, 1.0).max(1),
-    );
 
     // Liquid glass water-drop lens indicator behind tab labels.
     let drop = e.construct(
@@ -641,15 +820,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         &[obj(activity)],
     )?;
     e.void(drop, c"setId", c"(I)V", &[int(DOCK_DROP_ID)]);
-    set_gradient_bg(
-        e,
-        drop,
-        DROP_TOP,
-        DROP_BOT,
-        DROP_RIM,
-        drop_h as f32 * 0.5,
-        dp(density, 1.0).max(1),
-    );
+    apply_glass_theme(e, dock, drop, dock_h, pad, density, false);
     let drop_lp = e.construct(
         c"android/widget/FrameLayout$LayoutParams",
         c"(III)V",
@@ -669,6 +840,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         &[obj(activity)],
     )?;
     e.void(row, c"setOrientation", c"(I)V", &[int(0)]);
+    let tab_pad_x = dp(density, 2.0);
     let mut tab_globals: [Option<Obj>; TAB_COUNT] = [None; TAB_COUNT];
     for (i, label) in TAB_LABELS.iter().enumerate() {
         let tv = e.construct(
@@ -684,8 +856,14 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
             &[e.string(label)?],
         );
         e.void(tv, c"setSingleLine", c"(Z)V", &[boolean(true)]);
-        e.void(tv, c"setTextSize", c"(F)V", &[float(12.0)]);
+        e.void(tv, c"setTextSize", c"(F)V", &[float(11.5)]);
         e.void(tv, c"setGravity", c"(I)V", &[int(GRAVITY_CENTER)]);
+        e.void(
+            tv,
+            c"setPadding",
+            c"(IIII)V",
+            &[int(tab_pad_x), int(0), int(tab_pad_x), int(0)],
+        );
         let lp = e.construct(
             c"android/widget/LinearLayout$LayoutParams",
             c"(IIF)V",
@@ -737,7 +915,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         &[obj(dock), obj(dock_lp)],
     )?;
 
-    update_tab_styles(e, &tab_globals, 0);
+    update_tab_styles(e, &tab_globals, 0, false);
     if let Ok(mut s) = DOCK.lock() {
         drop_refs(e, &mut s);
         s.decor = e.global(decor);
@@ -747,6 +925,10 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         s.density = density;
         s.pad_px = pad as f32;
         s.dock_w_px = dock_w as f32;
+        s.dock_h_px = dock_h;
+        s.bottom_margin_px = bottom_margin;
+        s.night_mode = night_mode;
+        s.light_mode = false;
         s.droplet = DropletState::default();
         s.animating = false;
         s.last_tick_ms = 0;
@@ -866,7 +1048,7 @@ extern "system" fn Java_rust_H_onTouch(e: Env, _: Obj, view: Obj, event: Obj) ->
         let x = e.float(event, c"getX", c"()F", &[])?;
         let w = e.int(view, c"getWidth", c"()I", &[]).unwrap_or(0) as f32;
 
-        let (decor, drop, tabs, style_slot, click_target, start_anim, snap) = {
+        let (decor, dock, drop, tabs, style_slot, click_target, start_anim, snap, retheme) = {
             let Ok(mut s) = DOCK.lock() else {
                 return Some(());
             };
@@ -878,6 +1060,7 @@ extern "system" fn Java_rust_H_onTouch(e: Env, _: Obj, view: Obj, event: Obj) ->
             let mut style_slot = None;
             let mut click_target = None;
             let mut start_anim = false;
+            let mut retheme = false;
             match action {
                 ACTION_DOWN => {
                     s.droplet.on_down(x, dock_w, pad);
@@ -899,6 +1082,11 @@ extern "system" fn Java_rust_H_onTouch(e: Env, _: Obj, view: Obj, event: Obj) ->
                     let committed = s.droplet.on_up(x, dock_w, pad, commit);
                     style_slot = Some(s.droplet.active);
                     click_target = committed.and_then(|idx| s.stock_tabs[idx]);
+                    let want_light = s.droplet.active != 0 && !s.night_mode;
+                    if want_light != s.light_mode {
+                        s.light_mode = want_light;
+                        retheme = true;
+                    }
                     s.animating = true;
                     start_anim = true;
                 }
@@ -906,17 +1094,25 @@ extern "system" fn Java_rust_H_onTouch(e: Env, _: Obj, view: Obj, event: Obj) ->
             }
             (
                 s.decor,
+                s.dock,
                 s.drop,
                 s.tabs,
                 style_slot,
                 click_target,
                 start_anim,
                 (s.droplet.x, dock_w, pad),
+                (retheme, s.dock_h_px, s.density, s.light_mode),
             )
         };
 
+        let (do_retheme, dock_h, density, light) = retheme;
+        if do_retheme {
+            if let (Some(dock), Some(drop)) = (dock, drop) {
+                apply_glass_theme(e, dock, drop, dock_h, snap.2 as i32, density, light);
+            }
+        }
         if let Some(slot) = style_slot {
-            update_tab_styles(e, &tabs, slot);
+            update_tab_styles(e, &tabs, slot, light);
         }
         if let Some(target) = click_target {
             e.bool(target, c"performClick", c"()Z", &[]);

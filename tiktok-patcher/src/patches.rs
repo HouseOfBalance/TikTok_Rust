@@ -39,6 +39,10 @@ const PROFILE_SHOP: &str =
     "Lcom/ss/android/ugc/profile/business/commerce/ProfileAdvancedFeatureShopProtocol;";
 const PROFILE_SHOWCASE: &str =
     "Lcom/ss/android/ugc/profile/business/commerce/ProfileAdvancedFeatureShowcaseProtocol;";
+const AWEME_PAGER: &str =
+    "Lcom/ss/android/ugc/profile/platform/business/tabs/container/AwemePagerAssem;";
+const MINE_PAGER: &str =
+    "Lcom/ss/android/ugc/profile/platform/business/tabs/container/MineAwemePagerAssem;";
 const PROFILE_VM: &str =
     "Lcom/ss/android/ugc/profile/platform/base/viewmodel/ProfilePlatformViewModel;";
 const REPORT_VIEW: &str =
@@ -577,6 +581,22 @@ impl Plan {
                 }
                 return Ok(true);
             }
+        }
+        if instance
+            && matches!(m.class, AWEME_PAGER | MINE_PAGER)
+            && matches!(m.name, "iv" | "kv")
+            && m.ret == LIST
+        {
+            for &pc in &m.offsets {
+                if c[pc] as u8 == 0x11 {
+                    out.push(
+                        Edit::replace(m.id, pc, 1, vec![0x177, 0, c[pc] >> 8, c[pc]])
+                            .method(1, hook("profileTabs(Ljava/util/List;)V")),
+                    );
+                    self.hit("profileTabs");
+                }
+            }
+            return Ok(true);
         }
         if instance
             && matches!(m.class, PROFILE_SHOP | PROFILE_SHOWCASE)
