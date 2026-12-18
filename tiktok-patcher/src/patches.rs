@@ -727,15 +727,13 @@ impl Plan {
             self.hit("fullVideo");
             return Ok(true);
         }
-        if instance
-            && m.class == VIDEO_ADAPT
-            && m.name == "saveResultInner"
+        if !instance
             && m.ret == "V"
-            && m.params == [VIEW]
+            && m.params == [VIEW, VIDEO_ADAPT, "Lkotlin/jvm/functions/Function0;"]
         {
             out.push(Edit::insert(m.id, 0, vec![0x0277, 0, this]).method(
                 1,
-                hook("adaptVideo(Ljava/lang/Object;Landroid/view/View;)V"),
+                hook("adaptVideo(Landroid/view/View;Ljava/lang/Object;)V"),
             ));
             self.hit("fullVideo");
             return Ok(true);

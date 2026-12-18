@@ -123,11 +123,14 @@ pub(crate) fn expand_portrait_video(w: i32, h: i32, pw: i32, ph: i32) -> Option<
 }
 
 #[no_mangle]
-extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, result: Obj, view: Obj) {
+extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, view: Obj, result: Obj) {
     if result.is_null() || view.is_null() || RUNTIME.get().is_some_and(|r| !r.config.ui) {
         return;
     }
     let _ = e.frame(16, || {
+        // Keep newly bound VideoViewCell overlays aligned with current collapsed/expanded dock state.
+        crate::dock::sync_cell_shift(e, view);
+
         let w = e.int_field(result, c"width")?;
         let h = e.int_field(result, c"height")?;
         let mut pw = 0;
@@ -162,33 +165,44 @@ extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, result: Obj, view: Obj
                 e.drop_local(res);
             }
         }
-        let (new_w, new_h) = expand_portrait_video(w, h, pw, ph)?;
-        e.set_int_field(result, c"width", new_w);
-        e.set_int_field(result, c"height", new_h);
-        if let Some(zero) = e.static_obj(
-            c"java/lang/Float",
-            c"valueOf",
-            c"(F)Ljava/lang/Float;",
-            &[float(0.0)],
-        ) {
-            e.set_obj_field(result, c"translateX", c"Ljava/lang/Float;", zero);
-            e.set_obj_field(result, c"translateY", c"Ljava/lang/Float;", zero);
-            e.drop_local(zero);
-        }
-        // Ensure symmetrical center-crop if the video surface sits inside a FrameLayout.
-        if let Some(lp) = e.call(
-            view,
-            c"getLayoutParams",
-            c"()Landroid/view/ViewGroup$LayoutParams;",
-            &[],
-        ) {
-            if let Some(flp_cls) = e.class(c"android/widget/FrameLayout$LayoutParams") {
-                if e.instance_of(lp, flp_cls) {
-                    e.set_int_field(lp, c"gravity", 17);
-                }
-                e.drop_local(flp_cls);
+        let mut final_w = w;
+        if let Some((new_w, new_h)) = expand_portrait_video(w, h, pw, ph) {
+            final_w = new_w;
+            e.set_int_field(result, c"width", new_w);
+            e.set_int_field(result, c"height", new_h);
+            if let Some(zero) = e.static_obj(
+                c"java/lang/Float",
+                c"valueOf",
+                c"(F)Ljava/lang/Float;",
+                &[float(0.0)],
+            ) {
+                e.set_obj_field(result, c"translateX", c"Ljava/lang/Float;", zero);
+                e.set_obj_field(result, c"translateY", c"Ljava/lang/Float;", zero);
+                e.drop_local(zero);
             }
-            e.drop_local(lp);
+        }
+        // Keep over-wide center-cropped video/cover views symmetrically centered inside their parent.
+        if final_w > pw && pw > 0 {
+            if let Some(lp) = e.call(
+                view,
+                c"getLayoutParams",
+                c"()Landroid/view/ViewGroup$LayoutParams;",
+                &[],
+            ) {
+                if let Some(flp_cls) = e.class(c"android/widget/FrameLayout$LayoutParams") {
+                    if e.instance_of(lp, flp_cls) {
+                        e.set_int_field(lp, c"gravity", 17);
+                    }
+                    e.drop_local(flp_cls);
+                }
+                if let Some(rlp_cls) = e.class(c"android/widget/RelativeLayout$LayoutParams") {
+                    if e.instance_of(lp, rlp_cls) {
+                        e.void(lp, c"addRule", c"(I)V", &[int(13)]);
+                    }
+                    e.drop_local(rlp_cls);
+                }
+                e.drop_local(lp);
+            }
         }
         Some(())
     });

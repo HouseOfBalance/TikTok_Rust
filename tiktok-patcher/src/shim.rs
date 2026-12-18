@@ -71,7 +71,7 @@ pub fn build() -> Vec<u8> {
         (H, "follow", ("V", &[OBJECT])),
         (H, "settingsList", ("V", &[LIST])),
         (H, "profileTabs", ("V", &[LIST])),
-        (H, "adaptVideo", ("V", &[OBJECT, VIEW])),
+        (H, "adaptVideo", ("V", &[VIEW, OBJECT])),
         (H, "sanitize", (STRING, &[STRING])),
         (H, "hasGms", ("Z", &[])),
         (H, "redirect", (INTENT, &[INTENT])),

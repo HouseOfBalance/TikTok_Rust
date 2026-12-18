@@ -99,12 +99,22 @@ pub(crate) fn compute_dock_bounds(
 // Returns (left_margin, dock_w, toggle_w, right_margin).
 pub(crate) fn compute_dock_layout(sw: i32, density: f32) -> (i32, i32, i32, i32) {
     let left_margin = dp(density, 10.0);
-    let right_margin = dp(density, 8.0);
-    let toggle_w = dp(density, 52.0);
-    let gap = dp(density, 8.0);
+    let right_margin = dp(density, 6.0);
+    let toggle_w = dp(density, 56.0);
+    let gap = dp(density, 6.0);
     let avail = sw - left_margin - right_margin - toggle_w - gap;
     let dock_w = avail.min(dp(density, 344.0)).max(dp(density, 232.0));
     (left_margin, dock_w, toggle_w, right_margin)
+}
+
+// Compute downward shift (px) applied to feed seekbar + interact overlay when dock is hidden.
+// Keeps ~17dp lift above the bottom edge ("đừng để chạm đáy, cho lên 1 chút"), and smoothly
+// returns to 0px as the float dock opens (reveal: 0.0 -> 1.0).
+pub(crate) fn compute_feed_shift(reveal: f32, bar_h: i32, density: f32) -> f32 {
+    let base_h = if bar_h > 0 { bar_h } else { dp(density, 49.0) };
+    let keep_above = dp(density, 17.0);
+    let max_shift = (base_h - keep_above).clamp(dp(density, 20.0), dp(density, 36.0)) as f32;
+    max_shift * (1.0 - reveal.clamp(0.0, 1.0))
 }
 
 pub(crate) fn step_reveal(cur: f32, expanded: bool, dt: f32) -> (f32, bool) {
@@ -269,6 +279,10 @@ struct DockState {
     toggle_w_px: i32,
     right_margin_px: i32,
     bottom_margin_px: i32,
+    bar_h_px: i32,
+    seek_ids: [i32; 4],
+    pager_id: i32,
+    widget_id: i32,
     stock_visible: bool,
     expanded: bool,
     reveal: f32,
@@ -297,6 +311,10 @@ static DOCK: Mutex<DockState> = Mutex::new(DockState {
     toggle_w_px: 130,
     right_margin_px: 20,
     bottom_margin_px: 45,
+    bar_h_px: 0,
+    seek_ids: [0; 4],
+    pager_id: 0,
+    widget_id: 0,
     stock_visible: true,
     expanded: false,
     reveal: 0.0,
@@ -564,6 +582,124 @@ fn collect_view_text(e: Env, view: Obj, depth: u8, out: &mut String) {
     }
 }
 
+fn apply_feed_shift_tree(
+    e: Env,
+    decor: Obj,
+    seek_ids: [i32; 4],
+    pager_id: i32,
+    widget_id: i32,
+    shift_y: f32,
+) {
+    for id in seek_ids {
+        if id == 0 {
+            continue;
+        }
+        if let Some(v) = e.call(
+            decor,
+            c"findViewById",
+            c"(I)Landroid/view/View;",
+            &[int(id)],
+        ) {
+            e.void(v, c"setTranslationY", c"(F)V", &[float(shift_y)]);
+            e.drop_local(v);
+        }
+    }
+    if pager_id == 0 || widget_id == 0 {
+        return;
+    }
+    let Some(pager_wrap) = e.call(
+        decor,
+        c"findViewById",
+        c"(I)Landroid/view/View;",
+        &[int(pager_id)],
+    ) else {
+        return;
+    };
+    if let Some(vg_cls) = e.class(c"android/view/ViewGroup") {
+        let mut stack = vec![(pager_wrap, 0u8)];
+        while let Some((node, depth)) = stack.pop() {
+            if let Some(w) = e.call(
+                node,
+                c"findViewById",
+                c"(I)Landroid/view/View;",
+                &[int(widget_id)],
+            ) {
+                e.void(w, c"setTranslationY", c"(F)V", &[float(shift_y)]);
+                e.drop_local(w);
+            }
+            if depth < 2 && e.instance_of(node, vg_cls) {
+                let n = e.int(node, c"getChildCount", c"()I", &[]).unwrap_or(0);
+                for i in 0..n.min(6) {
+                    if let Some(c) =
+                        e.call(node, c"getChildAt", c"(I)Landroid/view/View;", &[int(i)])
+                    {
+                        stack.push((c, depth + 1));
+                    }
+                }
+            }
+            if depth > 0 {
+                e.drop_local(node);
+            }
+        }
+        e.drop_local(vg_cls);
+    }
+    e.drop_local(pager_wrap);
+}
+
+pub(crate) fn sync_cell_shift(e: Env, video_view: Obj) {
+    if !ui_enabled() || video_view.is_null() {
+        return;
+    }
+    let (widget_id, shift_y) = {
+        let Ok(s) = DOCK.lock() else {
+            return;
+        };
+        if s.widget_id == 0 {
+            return;
+        }
+        (
+            s.widget_id,
+            compute_feed_shift(s.reveal, s.bar_h_px, s.density),
+        )
+    };
+    let _ = e.frame(12, || {
+        let v_cls = e.class(c"android/view/View")?;
+        let mut cur = video_view;
+        let mut owned = false;
+        for _ in 0..4 {
+            let Some(parent) = e.call(cur, c"getParent", c"()Landroid/view/ViewParent;", &[])
+            else {
+                break;
+            };
+            if owned {
+                e.drop_local(cur);
+            }
+            if !e.instance_of(parent, v_cls) {
+                e.drop_local(parent);
+                owned = false;
+                break;
+            }
+            cur = parent;
+            owned = true;
+            if let Some(w) = e.call(
+                cur,
+                c"findViewById",
+                c"(I)Landroid/view/View;",
+                &[int(widget_id)],
+            ) {
+                e.void(w, c"setTranslationY", c"(F)V", &[float(shift_y)]);
+                e.drop_local(w);
+                break;
+            }
+        }
+        if owned {
+            e.drop_local(cur);
+        }
+        e.drop_local(v_cls);
+        Some(())
+    });
+}
+
 fn sync_chrome(e: Env, decor: Obj) {
     let _ = e.frame(32, || {
         let ctx = e.call(decor, c"getContext", c"()Landroid/content/Context;", &[])?;
@@ -577,6 +713,14 @@ fn sync_chrome(e: Env, decor: Obj) {
             e.drop_local(top_bar);
         }
         let night_mode = is_night_mode(e, ctx);
+        let seek_ids = [
+            res_id(e, ctx, "video_seek_bar", "id", &pkg),
+            res_id(e, ctx, "video_seek_duration", "id", &pkg),
+            res_id(e, ctx, "video_seek_duration_mask", "id", &pkg),
+            res_id(e, ctx, "video_seek_thum", "id", &pkg),
+        ];
+        let pager_id = res_id(e, ctx, "vvg", "id", &pkg);
+        let widget_id = res_id(e, ctx, "widget_container", "id", &pkg);
 
         // 2. Hide stock bottom bar divider (cv1) and stock tab bar (osm) visually while capturing its 4 real tabs.
         if let Some(div) = find_by_res_name(e, decor, ctx, &pkg, "cv1") {
@@ -664,10 +808,20 @@ fn sync_chrome(e: Env, decor: Obj) {
                 restyle_tabs: bool,
             }
             let mut visual: Option<SyncVisual> = None;
+            let mut feed_shift = None;
 
             if let Ok(mut s) = DOCK.lock() {
                 s.night_mode = night_mode;
                 s.stock_visible = stock_visible;
+                if bar_h > 0 {
+                    s.bar_h_px = bar_h;
+                }
+                s.seek_ids = seek_ids;
+                s.pager_id = pager_id;
+                s.widget_id = widget_id;
+                if stock_visible {
+                    feed_shift = Some(compute_feed_shift(s.reveal, s.bar_h_px, s.density));
+                }
                 if let Some(old) = s.stock_bar.replace(e.global(bar).unwrap_or(null_mut())) {
                     if !old.is_null() {
                         e.drop_global(old);
@@ -782,7 +936,7 @@ fn sync_chrome(e: Env, decor: Obj) {
                         e.drop_local(drop_lp);
                     }
                     if let Some(toggle) = v.toggle {
-                        let toggle_h = v.dock_h.max(dp(v.density, 46.0));
+                        let toggle_h = dp(v.density, 38.0);
                         if let Some(t_lp) = e.construct(
                             c"android/widget/FrameLayout$LayoutParams",
                             c"(III)V",
@@ -808,6 +962,9 @@ fn sync_chrome(e: Env, decor: Obj) {
                 if v.restyle_tabs {
                     update_tab_styles(e, &v.tabs, v.active, v.light);
                 }
+            }
+            if let Some(shift_y) = feed_shift {
+                apply_feed_shift_tree(e, decor, seek_ids, pager_id, widget_id, shift_y);
             }
             e.drop_local(bar);
         }
@@ -1025,7 +1182,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         c"(Landroid/view/View$OnTouchListener;)V",
         &[obj(listener)],
     )?;
-    let toggle_h = dock_h.max(dp(density, 46.0));
+    let toggle_h = dp(density, 38.0);
     let toggle_lp = e.construct(
         c"android/widget/FrameLayout$LayoutParams",
         c"(III)V",
@@ -1110,6 +1267,10 @@ pub(crate) fn tick(e: Env, now: i64) {
         dock_w: f32,
         pad: f32,
         reveal: f32,
+        shift_y: f32,
+        seek_ids: [i32; 4],
+        pager_id: i32,
+        widget_id: i32,
         density: f32,
         stock_visible: bool,
         running: bool,
@@ -1149,6 +1310,10 @@ pub(crate) fn tick(e: Env, now: i64) {
                 dock_w: s.dock_w_px,
                 pad: s.pad_px,
                 reveal: s.reveal,
+                shift_y: compute_feed_shift(s.reveal, s.bar_h_px, s.density),
+                seek_ids: s.seek_ids,
+                pager_id: s.pager_id,
+                widget_id: s.widget_id,
                 density: s.density,
                 stock_visible: s.stock_visible,
                 running,
@@ -1175,6 +1340,9 @@ pub(crate) fn tick(e: Env, now: i64) {
         }
         if let Some(drop) = f.drop {
             apply_droplet_transform(e, drop, f.x, f.sx, f.sy, f.dock_w, f.pad);
+        }
+        if f.stock_visible {
+            apply_feed_shift_tree(e, decor, f.seek_ids, f.pager_id, f.widget_id, f.shift_y);
         }
         if f.running {
             schedule_tick(e, decor, ANIM_STEP_MS);

@@ -261,10 +261,15 @@ def sources(root):
             this.topTabHeight = d; this.bottomBannerHeight = e; this.bottomTabHeight = f;
         }
     """)
+    java("kotlin.jvm.functions.Function0")
     java(aw + "videoadaption.adaptionparams.VideoAdaptionResult", """
         public int width = 1080, height = 1920;
         public Float translateX = 0f, translateY = 0f;
-        public void saveResultInner(View v) { if (v != null) v.setTranslationY(translateY); }
+    """)
+    java("X.VideoAdaptApply", """
+        public static void LIZIZ(View v, com.ss.android.ugc.aweme.videoadaption.adaptionparams.VideoAdaptionResult r, kotlin.jvm.functions.Function0 cb) {
+            if (v != null && r != null) v.setTranslationY(r.translateY);
+        }
     """)
 
     # Live black-screen fix stubs

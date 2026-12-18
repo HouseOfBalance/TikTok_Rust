@@ -280,7 +280,7 @@ fn settings_and_profile_tab_filters_drop_only_requested_items() {
 
 #[test]
 fn dock_aligns_cleanly_inside_stock_bottom_bar() {
-    use crate::dock::{compute_dock_bounds, compute_dock_layout, step_reveal};
+    use crate::dock::{compute_dock_bounds, compute_dock_layout, compute_feed_shift, step_reveal};
 
     // Galaxy Note 10 Lite (1440x3200, density=3.6, gesture nav #osm at 2970..3146)
     let (h, margin) = compute_dock_bounds(3200, 2970, 176, 3.6);
@@ -301,6 +301,14 @@ fn dock_aligns_cleanly_inside_stock_bottom_bar() {
         bottom3 <= 2256,
         "dock bottom {bottom3} must stay above 3-button nav"
     );
+
+    // Collapsed dock lowers feed UI while preserving ~17dp lift above bottom; expanded returns to 0
+    let shift_closed = compute_feed_shift(0.0, 176, 3.6);
+    assert!(
+        (105.0..=125.0).contains(&shift_closed),
+        "closed shift {shift_closed} should leave ~17dp lift above bottom"
+    );
+    assert!(compute_feed_shift(1.0, 176, 3.6).abs() < 0.01);
 
     // Shifted-left layout leaves a clean gap before the bottom-right corner toggle button
     for (sw, density) in [(1440, 3.6_f32), (1080, 3.0_f32)] {
