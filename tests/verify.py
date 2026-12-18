@@ -105,7 +105,8 @@ def verify(root, source):
             assert "DebugProbesKt.bin" not in apk.namelist()
             assert "assets/model/ttfacemodel/tt_face_v11.1.model" not in apk.namelist()
             assert apk.getinfo("assets/clip.mp4").compress_type == ZIP_STORED
-            assert apk.getinfo("classes2.dex").compress_type == ZIP_DEFLATED
+            assert apk.getinfo("classes.dex").compress_type == ZIP_STORED
+            assert apk.getinfo("classes2.dex").compress_type == ZIP_STORED
             libs = {s for s in apk.namelist() if s.startswith("lib/")}
             assert libs == {f"lib/{abi}/libsample.so", f"lib/{abi}/libtiktok_core.so"}
             for name in libs | {"resources.arsc"}:

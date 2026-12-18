@@ -138,6 +138,11 @@ impl Env {
         self.checked(value)
     }
 
+    pub fn call_int_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<i32> {
+        let value = jni!(self, CallIntMethodA, receiver, id, args.as_ptr());
+        self.checked(value)
+    }
+
     pub fn call_long_id(self, receiver: Obj, id: MethodId, args: &[Arg]) -> Option<i64> {
         let value = jni!(self, CallLongMethodA, receiver, id, args.as_ptr());
         self.checked(value)
@@ -158,17 +163,8 @@ impl Env {
         self.checked(value)
     }
 
-    pub fn static_long(self, owner: &CStr, name: &CStr, sig: &CStr, args: &[Arg]) -> Option<i64> {
-        let class = self.class(owner)?;
-        let method = match self.static_method_id(class, name, sig) {
-            Some(m) => m,
-            None => {
-                self.drop_local(class);
-                return None;
-            }
-        };
-        let value = jni!(self, CallStaticLongMethodA, class, method, args.as_ptr());
-        self.drop_local(class);
+    pub fn call_static_long_id(self, class: Obj, id: MethodId, args: &[Arg]) -> Option<i64> {
+        let value = jni!(self, CallStaticLongMethodA, class, id, args.as_ptr());
         self.checked(value)
     }
 

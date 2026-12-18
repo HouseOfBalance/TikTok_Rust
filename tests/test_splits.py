@@ -11,7 +11,8 @@ def fixture():
             for name in ("base","df_a_dex","config.arm64_v8a","config.xxhdpi","config.vi",
                          "config.en","config.fr","config.xhdpi","config.armeabi_v7a",
                          "df_camera_biz","df_camera_biz.config.arm64_v8a","df_oppo_hyperboost",
-                         "df_pipo_bnpl","df_live_cmaf","df_search_biz",
+                         "df_pipo_bnpl","df_live_cmaf","df_live_quic","df_live_rtmglobal",
+                         "df_live_p2p","df_player_optional","df_im_bootfinish","df_search_biz",
                          "df_vmsdk","df_pitaya","df_player","df_unknown")}
 
 
@@ -20,6 +21,8 @@ class SplitTests(unittest.TestCase):
         kept = select(fixture(), "arm64-v8a", "xxhdpi", "vi,en")
         self.assertEqual(kept, {"base","df_a_dex","config.arm64_v8a","config.xxhdpi",
                                 "config.vi","config.en","df_pipo_bnpl","df_live_cmaf",
+                                "df_live_quic","df_live_rtmglobal","df_live_p2p",
+                                "df_player_optional","df_im_bootfinish",
                                 "df_search_biz","df_vmsdk","df_pitaya","df_player","df_unknown"})
 
     def test_dependency_closure_includes_module_configs(self):

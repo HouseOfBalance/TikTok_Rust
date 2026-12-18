@@ -48,8 +48,7 @@ impl<'a> Layout<'a> {
     }
 }
 
-// Keep res/, Kotlin builtins, service descriptors and legal notices intact.
-// Native .so removals are verified via ELF DT_NEEDED to have zero kept dependents.
+// Keep res/, Kotlin builtins, native .so libs, Live assets, service descriptors and legal notices intact.
 fn dispensable(name: &str) -> bool {
     matches!(
         name,
@@ -57,51 +56,13 @@ fn dispensable(name: &str) -> bool {
             | "assets/model/ttfacemodel/tt_face_v11.1.model"
             | "assets/model/ttfaceattrmodel/tt_face_attribute_age_v2.0.model"
             | "assets/native_runtime_server/game/scripts/ttmg-core.js.zip"
-            | "assets/ttlive_smooth_local.zip"
             | "assets/duet_default_layout.zip"
             | "assets/smooth.zip"
             | "assets/reshape.zip"
     ) || name.starts_with("assets/amgminigame/")
-        || name.starts_with("assets/tiktok_live_link_mic_local/")
-        || name.starts_with("assets/offline/tiktok_live_tt_live_lynx_match_component_container/")
-        || name
-            .strip_prefix("lib/")
-            .and_then(|s| s.rsplit('/').next())
-            .is_some_and(dispensable_native)
         || name.strip_prefix("META-INF/").is_some_and(|s| {
             !s.contains('/') && (s.ends_with(".version") || s.ends_with(".kotlin_module"))
         })
-}
-
-fn dispensable_native(lib: &str) -> bool {
-    matches!(
-        lib,
-        // Live RTC broadcasting / co-host / P2P relay / C2PA upload signing
-        "liblyrax.so"
-            | "liblink_mic_sdk.so"
-            | "libtt_c2pa_sdk.so"
-            | "libavmdlp2pv2.so"
-            // On-device Python / NumPy / OpenCV ML VMs inside Pitaya
-            | "libpy-cv-numpycv.so"
-            | "libpy-numpy.so"
-            | "libpythonA.so"
-            | "libBDMicroPythonVM.so"
-            | "libBDPythonVM.so"
-            | "libByteAINN.so"
-            | "libByteAIDT.so"
-            | "libTTNativeML.so"
-            // CapCut / NLE video creation & editing studio
-            | "libCutSameJni.so"
-            | "libNLEEditorJni.so"
-            | "libNLEMediaPublicJni.so"
-            | "libNLEMediaRemoteJni.so"
-            | "libNLEResourcesDAVJni.so"
-            | "libNLETemplateModelJni.so"
-            | "libDavinciResourceJni.so"
-            | "liblens.so"
-            | "libfastcv.so"
-            | "libAGFX.so"
-    )
 }
 
 fn compressible(name: &str) -> bool {
@@ -296,14 +257,8 @@ fn payload(
         n += 1;
     }
     ensure!(n > 0, "no supported ARM ABI in this APK");
-    w.start_file(
-        dex_name(count + 1),
-        if layout.slim {
-            layout.deflate()
-        } else {
-            stored(4)
-        },
-    )?;
+    // Keep DEX uncompressed and 4-byte aligned so ART can mmap it directly.
+    w.start_file(dex_name(count + 1), stored(4))?;
     w.write_all(&shim::build())?;
     w.start_file(CONFIG, stored(4))?;
     w.write_all(config.as_bytes())?;
@@ -379,7 +334,8 @@ fn transform(
             .with_context(|| format!("linking {name}"))?;
         println!("{name}: {} edits", edits.len());
         if let Some(w) = &mut writer {
-            w.start_file(&name, layout.deflate())?;
+            // Keep DEX uncompressed and 4-byte aligned so ART can mmap it directly.
+            w.start_file(&name, stored(4))?;
             if edits.is_empty() {
                 w.write_all(&buf)?;
             } else {
@@ -461,9 +417,6 @@ mod tests {
             "META-INF/androidx.activity.version",
             "assets/model/ttfacemodel/tt_face_v11.1.model",
             "assets/amgminigame/agame-core.js",
-            "lib/arm64-v8a/liblyrax.so",
-            "lib/arm64-v8a/libpy-cv-numpycv.so",
-            "lib/arm64-v8a/libNLEEditorJni.so",
         ] {
             assert!(dispensable(name), "{name}");
         }
@@ -474,6 +427,9 @@ mod tests {
             "META-INF/services/x",
             "kotlin/kotlin.kotlin_builtins",
             "assets/lynx_core.js",
+            "assets/tiktok_live_link_mic_local/a",
+            "lib/arm64-v8a/liblyrax.so",
+            "lib/arm64-v8a/libNLEEditorJni.so",
             "lib/arm64-v8a/libaudioeffect.so",
             "lib/arm64-v8a/libttmplayer.so",
             "lib/arm64-v8a/libv8_libfull.cr.so",

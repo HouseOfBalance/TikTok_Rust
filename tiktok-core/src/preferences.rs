@@ -1,7 +1,7 @@
-use crate::{jni::*, parse_range, valid_path, Config, Filters};
+use crate::{jni::*, parse_keywords, parse_range, valid_path, Config, Filters, SpenAction};
 use std::ptr::null_mut;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering::Relaxed},
     OnceLock, RwLock,
 };
 
@@ -10,6 +10,15 @@ pub const DEFAULT_PATH: &str = "DCIM/TikTok";
 pub const WATERMARK: &str = "down_watermark";
 pub const SHARE: &str = "revanced_sanitize_sharing_links";
 pub const SPEN: &str = "spen_controls";
+pub const SPEN_1X: &str = "spen_1x";
+pub const SPEN_2X: &str = "spen_2x";
+pub const SPEN_HOLD: &str = "spen_hold";
+pub const AUTO_SCROLL: &str = "auto_scroll";
+pub const AUTO_SCROLL_SEC: &str = "auto_scroll_sec";
+pub const DEFAULT_AUTO_SCROLL_SEC: u32 = 15;
+pub const HUD_PILL: &str = "hud_pill";
+pub const KEYWORDS: &str = "filter_keywords";
+pub const DURATION: &str = "min_max_duration";
 pub const VIEWS: &str = "min_max_views";
 pub const LIKES: &str = "min_max_likes";
 pub const ALL: &str = "0-9223372036854775807";
@@ -28,6 +37,12 @@ pub struct Runtime {
     watermark: AtomicBool,
     share: AtomicBool,
     spen: AtomicBool,
+    auto_scroll: AtomicBool,
+    auto_scroll_sec: AtomicU32,
+    hud_pill: AtomicBool,
+    spen_1x: AtomicU8,
+    spen_2x: AtomicU8,
+    spen_hold: AtomicU8,
     cached: RwLock<Cached>,
 }
 
@@ -85,6 +100,12 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
         watermark: AtomicBool::new(true),
         share: AtomicBool::new(true),
         spen: AtomicBool::new(true),
+        auto_scroll: AtomicBool::new(false),
+        auto_scroll_sec: AtomicU32::new(DEFAULT_AUTO_SCROLL_SEC),
+        hud_pill: AtomicBool::new(true),
+        spen_1x: AtomicU8::new(SpenAction::Next.as_u8()),
+        spen_2x: AtomicU8::new(SpenAction::Prev.as_u8()),
+        spen_hold: AtomicU8::new(SpenAction::Profile.as_u8()),
         cached: RwLock::new(Cached {
             filters: Filters {
                 ads: true,
@@ -111,13 +132,32 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
 }
 
 impl Runtime {
-    // Load preferences into memory once at startup and after clicking Save,
-    // avoiding SharedPreferences JNI calls on every feed batch, share, or download.
+    // Load preferences into memory once at startup and after settings changes,
+    // avoiding SharedPreferences JNI calls on every feed batch, share, or event.
     pub fn refresh(&self, e: Env) {
         self.watermark
             .store(self.toggle(e, WATERMARK, true), Relaxed);
         self.share.store(self.toggle(e, SHARE, true), Relaxed);
         self.spen.store(self.toggle(e, SPEN, true), Relaxed);
+        self.auto_scroll
+            .store(self.toggle(e, AUTO_SCROLL, false), Relaxed);
+        self.hud_pill.store(self.toggle(e, HUD_PILL, true), Relaxed);
+        let sec = self
+            .int_pref(e, AUTO_SCROLL_SEC, DEFAULT_AUTO_SCROLL_SEC as i32)
+            .clamp(3, 600) as u32;
+        self.auto_scroll_sec.store(sec, Relaxed);
+        self.spen_1x.store(
+            self.int_pref(e, SPEN_1X, i32::from(SpenAction::Next.as_u8())) as u8,
+            Relaxed,
+        );
+        self.spen_2x.store(
+            self.int_pref(e, SPEN_2X, i32::from(SpenAction::Prev.as_u8())) as u8,
+            Relaxed,
+        );
+        self.spen_hold.store(
+            self.int_pref(e, SPEN_HOLD, i32::from(SpenAction::Profile.as_u8())) as u8,
+            Relaxed,
+        );
         let filters = self.read_filters(e);
         let path = self.read_path(e);
         if let Ok(mut cached) = self.cached.write() {
@@ -138,19 +178,38 @@ impl Runtime {
         self.spen.load(Relaxed)
     }
 
+    pub fn auto_scroll(&self) -> bool {
+        self.auto_scroll.load(Relaxed)
+    }
+
+    pub fn auto_scroll_sec(&self) -> u32 {
+        self.auto_scroll_sec.load(Relaxed)
+    }
+
+    pub fn hud_pill(&self) -> bool {
+        self.hud_pill.load(Relaxed)
+    }
+
+    pub fn spen_1x(&self) -> SpenAction {
+        SpenAction::from_u8(self.spen_1x.load(Relaxed))
+    }
+
+    pub fn spen_2x(&self) -> SpenAction {
+        SpenAction::from_u8(self.spen_2x.load(Relaxed))
+    }
+
+    pub fn spen_hold(&self) -> SpenAction {
+        SpenAction::from_u8(self.spen_hold.load(Relaxed))
+    }
+
     pub fn cached_filters(&self) -> Filters {
-        self.cached.read().map(|c| c.filters).unwrap_or(Filters {
-            ads: true,
-            ..Filters {
-                ads: false,
-                live: false,
-                story: false,
-                image: false,
-                shop: false,
-                views: None,
-                likes: None,
-            }
-        })
+        self.cached
+            .read()
+            .map(|c| c.filters.clone())
+            .unwrap_or_else(|_| Filters {
+                ads: true,
+                ..Filters::default()
+            })
     }
 
     pub fn cached_path(&self) -> String {
@@ -171,6 +230,54 @@ impl Runtime {
                 )
             })
             .unwrap_or(default)
+    }
+
+    fn int_pref(&self, e: Env, key: &str, default: i32) -> i32 {
+        e.string(key)
+            .and_then(|k| {
+                e.int(
+                    self.prefs,
+                    c"getInt",
+                    c"(Ljava/lang/String;I)I",
+                    &[k, int(default)],
+                )
+            })
+            .unwrap_or(default)
+    }
+
+    pub fn set_toggle(&self, e: Env, key: &str, value: bool) -> Option<()> {
+        let editor = self.edit(e)?;
+        editor.toggle(key, value)?;
+        editor.apply()?;
+        self.refresh(e);
+        Some(())
+    }
+
+    pub fn set_auto_scroll(&self, e: Env, value: bool) -> Option<()> {
+        self.set_toggle(e, AUTO_SCROLL, value)
+    }
+
+    pub fn set_auto_scroll_sec(&self, e: Env, secs: u32) -> Option<()> {
+        let clamped = secs.clamp(3, 600);
+        let editor = self.edit(e)?;
+        editor.int(AUTO_SCROLL_SEC, clamped as i32)?;
+        editor.apply()?;
+        self.auto_scroll_sec.store(clamped, Relaxed);
+        Some(())
+    }
+
+    pub fn set_spen_action(&self, e: Env, key: &str, action: SpenAction) -> Option<()> {
+        let editor = self.edit(e)?;
+        editor.int(key, i32::from(action.as_u8()))?;
+        editor.apply()?;
+        let val = action.as_u8();
+        match key {
+            SPEN_1X => self.spen_1x.store(val, Relaxed),
+            SPEN_2X => self.spen_2x.store(val, Relaxed),
+            SPEN_HOLD => self.spen_hold.store(val, Relaxed),
+            _ => {}
+        }
+        Some(())
     }
 
     fn read(&self, e: Env, key: &str) -> Option<Obj> {
@@ -206,6 +313,11 @@ impl Runtime {
             shop: self.toggle(e, "hide_shop", false),
             views: range(VIEWS),
             likes: range(LIKES),
+            duration: range(DURATION),
+            keywords: self
+                .text(e, KEYWORDS)
+                .map(|s| parse_keywords(&s))
+                .unwrap_or_default(),
         }
     }
 
@@ -246,6 +358,16 @@ impl Editor {
             c"putBoolean",
             c"(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;",
             &[self.0.string(key)?, boolean(value)],
+        )?;
+        Some(())
+    }
+
+    pub fn int(&self, key: &str, value: i32) -> Option<()> {
+        self.0.call(
+            self.1,
+            c"putInt",
+            c"(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;",
+            &[self.0.string(key)?, int(value)],
         )?;
         Some(())
     }

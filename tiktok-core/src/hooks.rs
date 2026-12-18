@@ -65,6 +65,10 @@ extern "system" fn Java_rust_H_follow(e: Env, _: Obj, list: Obj) {
 // Process-lifetime JNI method/class cache for hot-path feed filtering.
 // All jclass entries are GlobalRefs; jmethodIDs are process-constant in ART.
 struct FeedIds {
+    list_iterator: Option<MethodId>,
+    iter_has_next: Option<MethodId>,
+    iter_next: Option<MethodId>,
+    iter_remove: Option<MethodId>,
     is_ad: Option<MethodId>,
     is_promo: Option<MethodId>,
     is_live_ext: Option<(Obj, MethodId)>,
@@ -79,6 +83,9 @@ struct FeedIds {
     get_play: Option<MethodId>,
     get_digg: Option<MethodId>,
     get_share_url: Option<MethodId>,
+    get_desc: Option<MethodId>,
+    get_video: Option<MethodId>,
+    get_duration: Option<MethodId>,
 }
 unsafe impl Send for FeedIds {}
 unsafe impl Sync for FeedIds {}
@@ -130,8 +137,16 @@ impl FeedIds {
                 e.drop_global(c);
             }
         }
+        let list_cls = e.class(c"java/util/List");
+        let iter_cls = e.class(c"java/util/Iterator");
         let stats_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeStatistics");
+        let video_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/Video");
         let ids = Self {
+            list_iterator: list_cls
+                .and_then(|c| mid(c, c"iterator", c"()Ljava/util/Iterator;")),
+            iter_has_next: iter_cls.and_then(|c| mid(c, c"hasNext", c"()Z")),
+            iter_next: iter_cls.and_then(|c| mid(c, c"next", c"()Ljava/lang/Object;")),
+            iter_remove: iter_cls.and_then(|c| mid(c, c"remove", c"()V")),
             is_ad: mid(aweme_cls, c"isAd", c"()Z"),
             is_promo: mid(aweme_cls, c"isWithPromotionalMusic", c"()Z"),
             is_live_ext,
@@ -159,8 +174,18 @@ impl FeedIds {
             get_play: stats_cls.and_then(|c| mid(c, c"getPlayCount", c"()J")),
             get_digg: stats_cls.and_then(|c| mid(c, c"getDiggCount", c"()J")),
             get_share_url: mid(aweme_cls, c"getShareUrl", c"()Ljava/lang/String;"),
+            get_desc: mid(aweme_cls, c"getDesc", c"()Ljava/lang/String;"),
+            get_video: mid(
+                aweme_cls,
+                c"getVideo",
+                c"()Lcom/ss/android/ugc/aweme/feed/model/Video;",
+            ),
+            get_duration: video_cls.and_then(|c| mid(c, c"getDuration", c"()I")),
         };
-        if let Some(c) = stats_cls {
+        for c in [list_cls, iter_cls, stats_cls, video_cls]
+            .into_iter()
+            .flatten()
+        {
             e.drop_local(c);
         }
         e.drop_local(aweme_cls);
@@ -242,11 +267,10 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
                 None
             }
         })?;
-        let iterator = e.call(items, c"iterator", c"()Ljava/util/Iterator;", &[])?;
-        let iter_cls = e.class_of(iterator)?;
-        let has_next = e.method_id(iter_cls, c"hasNext", c"()Z")?;
-        let next = e.method_id(iter_cls, c"next", c"()Ljava/lang/Object;")?;
-        let remove = e.method_id(iter_cls, c"remove", c"()V")?;
+        let iterator = e.call_obj_id(items, ids.list_iterator?, &[])?;
+        let has_next = ids.iter_has_next?;
+        let next = ids.iter_next?;
+        let remove = ids.iter_remove?;
         let mut follow_aweme: Option<FieldId> = None;
         while e.call_bool_id(iterator, has_next, &[])? {
             e.frame(16, || {
@@ -284,6 +308,12 @@ fn filter(e: Env, list: Obj, following: bool) -> Option<()> {
                         ))
                     },
                     || e.read(e.call_obj_id(aweme, ids.get_share_url?, &[])?),
+                    || {
+                        let video = e.call_obj_id(aweme, ids.get_video?, &[])?;
+                        let ms = e.call_int_id(video, ids.get_duration?, &[])?;
+                        (ms > 0).then_some(i64::from(ms) / 1000)
+                    },
+                    || e.read(e.call_obj_id(aweme, ids.get_desc?, &[])?),
                 ) {
                     e.call_void_id(iterator, remove, &[])?;
                 }

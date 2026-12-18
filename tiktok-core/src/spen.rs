@@ -1,5 +1,5 @@
 #![allow(non_snake_case)]
-use crate::{jni::*, preferences::*};
+use crate::{jni::*, preferences::*, SpenAction};
 use std::sync::{Mutex, OnceLock};
 
 const ACTION_DOWN: i32 = 0;
@@ -18,14 +18,15 @@ const KEY_F10: i32 = 140;
 
 const SWIPE_STEPS: u8 = 5;
 const SWIPE_STEP_MS: i64 = 14;
+const DOUBLE_TAP_MS: i64 = 75;
 const DOUBLE_CLICK_MS: i64 = 280;
 const LONG_PRESS_MS: i64 = 450;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
-    Next,
-    Prev,
-    Profile,
+pub(crate) enum Gesture {
+    Single,
+    Double,
+    Hold,
 }
 
 #[derive(Default)]
@@ -38,7 +39,7 @@ pub(crate) struct ButtonMachine {
 }
 
 impl ButtonMachine {
-    pub(crate) fn on_button(&mut self, down: bool, now: i64) -> (Option<Action>, Option<i64>) {
+    pub(crate) fn on_button(&mut self, down: bool, now: i64) -> (Option<Gesture>, Option<i64>) {
         if down {
             if self.pressed {
                 return (None, None);
@@ -59,50 +60,50 @@ impl ButtonMachine {
         }
         if now.saturating_sub(self.press_down_ms) >= LONG_PRESS_MS {
             self.pending_clicks = 0;
-            return (Some(Action::Profile), None);
+            return (Some(Gesture::Hold), None);
         }
         if self.pending_clicks >= 1 && now.saturating_sub(self.last_up_ms) <= DOUBLE_CLICK_MS {
             self.pending_clicks = 0;
-            return (Some(Action::Prev), None);
+            return (Some(Gesture::Double), None);
         }
         self.pending_clicks = 1;
         self.last_up_ms = now;
         (None, Some(DOUBLE_CLICK_MS))
     }
 
-    pub(crate) fn on_tick(&mut self, now: i64) -> Option<Action> {
+    pub(crate) fn on_tick(&mut self, now: i64) -> Option<Gesture> {
         if self.pressed
             && !self.long_fired
             && now.saturating_sub(self.press_down_ms) >= LONG_PRESS_MS
         {
             self.long_fired = true;
             self.pending_clicks = 0;
-            return Some(Action::Profile);
+            return Some(Gesture::Hold);
         }
         if !self.pressed
             && self.pending_clicks == 1
             && now.saturating_sub(self.last_up_ms) >= DOUBLE_CLICK_MS
         {
             self.pending_clicks = 0;
-            return Some(Action::Next);
+            return Some(Gesture::Single);
         }
         None
     }
 }
 
-pub(crate) fn map_key(keycode: i32, repeat: i32, long_press: bool) -> Option<Action> {
+pub(crate) fn map_key(keycode: i32, repeat: i32, long_press: bool) -> Option<Gesture> {
     match keycode {
         KEY_PAGE_DOWN | KEY_MEDIA_PLAY_PAUSE => {
             if long_press || repeat == 1 {
-                Some(Action::Profile)
+                Some(Gesture::Hold)
             } else if repeat == 0 {
-                Some(Action::Next)
+                Some(Gesture::Single)
             } else {
                 None
             }
         }
-        KEY_PAGE_UP | KEY_MEDIA_NEXT if repeat == 0 => Some(Action::Prev),
-        KEY_F10 | KEY_MEDIA_PREVIOUS if repeat == 0 => Some(Action::Profile),
+        KEY_PAGE_UP | KEY_MEDIA_NEXT if repeat == 0 => Some(Gesture::Double),
+        KEY_F10 | KEY_MEDIA_PREVIOUS if repeat == 0 => Some(Gesture::Hold),
         _ => None,
     }
 }
@@ -119,12 +120,28 @@ pub(crate) fn is_handled_key(keycode: i32) -> bool {
     )
 }
 
-pub(crate) fn swipe_points(action: Action, w: f32, h: f32) -> (f32, f32, f32, f32) {
+pub(crate) fn swipe_points(action: SpenAction, w: f32, h: f32) -> (f32, f32, f32, f32) {
     match action {
         // Swipe up -> next video; swipe down -> previous video; swipe left -> creator profile.
-        Action::Next => (w * 0.45, h * 0.74, w * 0.45, h * 0.22),
-        Action::Prev => (w * 0.45, h * 0.24, w * 0.45, h * 0.76),
-        Action::Profile => (w * 0.80, h * 0.50, w * 0.15, h * 0.50),
+        SpenAction::Next => (w * 0.45, h * 0.74, w * 0.45, h * 0.22),
+        SpenAction::Prev => (w * 0.45, h * 0.24, w * 0.45, h * 0.76),
+        SpenAction::Profile => (w * 0.80, h * 0.50, w * 0.15, h * 0.50),
+        _ => (w * 0.50, h * 0.48, w * 0.50, h * 0.48),
+    }
+}
+
+fn resolve_gesture(gesture: Gesture) -> SpenAction {
+    match RUNTIME.get() {
+        Some(r) => match gesture {
+            Gesture::Single => r.spen_1x(),
+            Gesture::Double => r.spen_2x(),
+            Gesture::Hold => r.spen_hold(),
+        },
+        None => match gesture {
+            Gesture::Single => SpenAction::Next,
+            Gesture::Double => SpenAction::Prev,
+            Gesture::Hold => SpenAction::Profile,
+        },
     }
 }
 
@@ -138,17 +155,32 @@ struct Swipe {
     step: u8,
 }
 
-// Only touched on Android's main UI thread; global refs are released on completion.
+struct DoubleTap {
+    view: Obj,
+    due_ms: i64,
+    x: f32,
+    y: f32,
+}
+
+// Only touched on Android's main UI thread; global refs are released on completion/replacement.
 struct State {
     swipe: Option<Swipe>,
+    double_tap: Option<DoubleTap>,
     hover_view: Option<Obj>,
+    auto_view: Option<Obj>,
+    auto_activity: Option<Obj>,
+    auto_due_ms: i64,
     button: ButtonMachine,
 }
 unsafe impl Send for State {}
 
 static STATE: Mutex<State> = Mutex::new(State {
     swipe: None,
+    double_tap: None,
     hover_view: None,
+    auto_view: None,
+    auto_activity: None,
+    auto_due_ms: 0,
     button: ButtonMachine {
         pressed: false,
         long_fired: false,
@@ -162,8 +194,70 @@ fn enabled() -> bool {
     RUNTIME.get().is_none_or(Runtime::spen)
 }
 
+struct SpenIds {
+    clock: Option<(Obj, MethodId)>,
+    action_masked: Option<MethodId>,
+    button_state: Option<MethodId>,
+    key_code: Option<MethodId>,
+    key_action: Option<MethodId>,
+    repeat_count: Option<MethodId>,
+    long_press: Option<MethodId>,
+}
+unsafe impl Send for SpenIds {}
+unsafe impl Sync for SpenIds {}
+
+static SPEN_IDS: OnceLock<SpenIds> = OnceLock::new();
+
+fn spen_ids(e: Env) -> &'static SpenIds {
+    if let Some(ids) = SPEN_IDS.get() {
+        return ids;
+    }
+    let clock = e.class(c"android/os/SystemClock").and_then(|local| {
+        let global = e.global(local);
+        e.drop_local(local);
+        let global = global?;
+        match e.static_method_id(global, c"uptimeMillis", c"()J") {
+            Some(m) => Some((global, m)),
+            None => {
+                e.drop_global(global);
+                None
+            }
+        }
+    });
+    let motion = e.class(c"android/view/MotionEvent");
+    let action_masked = motion.and_then(|c| e.method_id(c, c"getActionMasked", c"()I"));
+    let button_state = motion.and_then(|c| e.method_id(c, c"getButtonState", c"()I"));
+    if let Some(c) = motion {
+        e.drop_local(c);
+    }
+    let key = e.class(c"android/view/KeyEvent");
+    let key_code = key.and_then(|c| e.method_id(c, c"getKeyCode", c"()I"));
+    let key_action = key.and_then(|c| e.method_id(c, c"getAction", c"()I"));
+    let repeat_count = key.and_then(|c| e.method_id(c, c"getRepeatCount", c"()I"));
+    let long_press = key.and_then(|c| e.method_id(c, c"isLongPress", c"()Z"));
+    if let Some(c) = key {
+        e.drop_local(c);
+    }
+    let resolved = SpenIds {
+        clock,
+        action_masked,
+        button_state,
+        key_code,
+        key_action,
+        repeat_count,
+        long_press,
+    };
+    if let Err(dup) = SPEN_IDS.set(resolved) {
+        if let Some((c, _)) = dup.clock {
+            e.drop_global(c);
+        }
+    }
+    SPEN_IDS.get().expect("SPEN_IDS initialized")
+}
+
 fn uptime(e: Env) -> Option<i64> {
-    e.static_long(c"android/os/SystemClock", c"uptimeMillis", c"()J", &[])
+    let (cls, mid) = spen_ids(e).clock?;
+    e.call_static_long_id(cls, mid, &[])
 }
 
 fn schedule(e: Env, view: Obj, delay_ms: i64) -> Option<()> {
@@ -205,7 +299,14 @@ fn dispatch_touch(e: Env, view: Obj, down_ms: i64, now: i64, action: i32, x: f32
     e.drop_local(ev);
 }
 
-fn start_swipe(e: Env, view: Obj, action: Action) -> Option<()> {
+fn tap_once(e: Env, view: Obj, x: f32, y: f32) -> Option<i64> {
+    let now = uptime(e)?;
+    dispatch_touch(e, view, now, now, ACTION_DOWN, x, y);
+    dispatch_touch(e, view, now, now + 10, ACTION_UP, x, y);
+    Some(now)
+}
+
+fn start_swipe(e: Env, view: Obj, action: SpenAction) -> Option<()> {
     let w = e.int(view, c"getWidth", c"()I", &[])? as f32;
     let h = e.int(view, c"getHeight", c"()I", &[])? as f32;
     if w < 100.0 || h < 100.0 {
@@ -240,6 +341,111 @@ fn start_swipe(e: Env, view: Obj, action: Action) -> Option<()> {
         }
     }
     Some(())
+}
+
+fn perform_action(e: Env, view: Obj, action: SpenAction) {
+    match action {
+        SpenAction::Next | SpenAction::Prev | SpenAction::Profile => {
+            start_swipe(e, view, action);
+        }
+        SpenAction::Pause => {
+            let (Some(w), Some(h)) = (
+                e.int(view, c"getWidth", c"()I", &[]),
+                e.int(view, c"getHeight", c"()I", &[]),
+            ) else {
+                return;
+            };
+            if w >= 100 && h >= 100 {
+                let _ = tap_once(e, view, w as f32 * 0.50, h as f32 * 0.48);
+            }
+        }
+        SpenAction::Like => {
+            let (Some(w), Some(h)) = (
+                e.int(view, c"getWidth", c"()I", &[]),
+                e.int(view, c"getHeight", c"()I", &[]),
+            ) else {
+                return;
+            };
+            if w < 100 || h < 100 {
+                return;
+            }
+            let (x, y) = (w as f32 * 0.50, h as f32 * 0.48);
+            let Some(now) = tap_once(e, view, x, y) else {
+                return;
+            };
+            let Some(global) = e.global(view) else {
+                return;
+            };
+            if let Ok(mut state) = STATE.lock() {
+                if let Some(old) = state.double_tap.replace(DoubleTap {
+                    view: global,
+                    due_ms: now + DOUBLE_TAP_MS,
+                    x,
+                    y,
+                }) {
+                    e.drop_global(old.view);
+                }
+            } else {
+                e.drop_global(global);
+                return;
+            }
+            if schedule(e, global, DOUBLE_TAP_MS).is_none() {
+                if let Ok(mut state) = STATE.lock() {
+                    if let Some(dt) = state.double_tap.take() {
+                        e.drop_global(dt.view);
+                    }
+                }
+            }
+        }
+        SpenAction::ToggleAutoScroll => {
+            if let Some(r) = RUNTIME.get() {
+                let next = !r.auto_scroll();
+                r.set_auto_scroll(e, next);
+                sync_auto_scroll(e, None, view);
+                crate::overlay::refresh(e, view);
+            }
+        }
+        SpenAction::Off => {}
+    }
+}
+
+pub(crate) fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
+    let enabled = RUNTIME.get().is_some_and(Runtime::auto_scroll);
+    let interval_ms = RUNTIME
+        .get()
+        .map_or(i64::from(DEFAULT_AUTO_SCROLL_SEC) * 1000, |r| {
+            i64::from(r.auto_scroll_sec()) * 1000
+        });
+    let Some(now) = uptime(e) else {
+        return;
+    };
+    let scheduled_view = {
+        let Ok(mut state) = STATE.lock() else {
+            return;
+        };
+        if let Some(g) = e.global(view) {
+            if let Some(old) = state.auto_view.replace(g) {
+                e.drop_global(old);
+            }
+        }
+        if let Some(act) = activity {
+            if let Some(g) = e.global(act) {
+                if let Some(old) = state.auto_activity.replace(g) {
+                    e.drop_global(old);
+                }
+            }
+        }
+        if enabled {
+            state.auto_due_ms = now + interval_ms;
+            state.auto_view
+        } else {
+            state.auto_due_ms = 0;
+            None
+        }
+    };
+    if let Some(v) = scheduled_view {
+        let _ = schedule(e, v, interval_ms);
+    }
 }
 
 struct CachedClass(Obj);
@@ -287,7 +493,7 @@ fn decor_view(e: Env, activity: Obj) -> Option<Obj> {
 
 #[no_mangle]
 extern "system" fn Java_rust_H_attach(e: Env, _: Obj, activity: Obj) {
-    let _ = e.frame(16, || {
+    let _ = e.frame(24, || {
         let view = decor_view(e, activity)?;
         let listener = e.construct(c"rust/H", c"()V", &[])?;
         e.void(
@@ -295,7 +501,10 @@ extern "system" fn Java_rust_H_attach(e: Env, _: Obj, activity: Obj) {
             c"setOnGenericMotionListener",
             c"(Landroid/view/View$OnGenericMotionListener;)V",
             &[obj(listener)],
-        )
+        );
+        crate::overlay::attach(e, activity, view);
+        sync_auto_scroll(e, Some(activity), view);
+        Some(())
     });
 }
 
@@ -304,25 +513,34 @@ extern "system" fn Java_rust_H_key(e: Env, _: Obj, activity: Obj, event: Obj) ->
     if !enabled() || activity.is_null() || event.is_null() {
         return false;
     }
+    let ids = spen_ids(e);
+    let Some(keycode) = ids.key_code.and_then(|m| e.call_int_id(event, m, &[])) else {
+        return false;
+    };
+    if !is_handled_key(keycode) {
+        return false;
+    }
     let mut consumed = false;
     let _ = e.frame(16, || {
-        let keycode = e.int(event, c"getKeyCode", c"()I", &[])?;
-        if !is_handled_key(keycode)
-            || !is_main_activity(e, activity)
-            || is_editing_text(e, activity)
-        {
+        if !is_main_activity(e, activity) || is_editing_text(e, activity) {
             return Some(());
         }
         consumed = true;
-        let action = e.int(event, c"getAction", c"()I", &[])?;
+        let action = e.call_int_id(event, ids.key_action?, &[])?;
         if action != ACTION_DOWN {
             return Some(());
         }
-        let repeat = e.int(event, c"getRepeatCount", c"()I", &[]).unwrap_or(0);
-        let long_press = e.bool(event, c"isLongPress", c"()Z", &[]).unwrap_or(false);
-        if let Some(cmd) = map_key(keycode, repeat, long_press) {
+        let repeat = ids
+            .repeat_count
+            .and_then(|m| e.call_int_id(event, m, &[]))
+            .unwrap_or(0);
+        let long_press = ids
+            .long_press
+            .and_then(|m| e.call_bool_id(event, m, &[]))
+            .unwrap_or(false);
+        if let Some(gesture) = map_key(keycode, repeat, long_press) {
             if let Some(view) = decor_view(e, activity) {
-                start_swipe(e, view, cmd);
+                perform_action(e, view, resolve_gesture(gesture));
             }
         }
         Some(())
@@ -335,12 +553,16 @@ extern "system" fn Java_rust_H_onGenericMotion(e: Env, _: Obj, view: Obj, event:
     if !enabled() || view.is_null() || event.is_null() {
         return false;
     }
+    let ids = spen_ids(e);
+    let (Some(ev_action), Some(buttons)) = (
+        ids.action_masked.and_then(|m| e.call_int_id(event, m, &[])),
+        ids.button_state.and_then(|m| e.call_int_id(event, m, &[])),
+    ) else {
+        return false;
+    };
+    let down = ev_action != ACTION_HOVER_EXIT && (buttons & BUTTON_STYLUS_PRIMARY) != 0;
     let mut consumed = false;
     let _ = e.frame(16, || {
-        let ev_action = e.int(event, c"getActionMasked", c"()I", &[])?;
-        let buttons = e.int(event, c"getButtonState", c"()I", &[])?;
-        let down = ev_action != ACTION_HOVER_EXIT && (buttons & BUTTON_STYLUS_PRIMARY) != 0;
-        let now = uptime(e)?;
         let (trigger, delay) = {
             let Ok(mut state) = STATE.lock() else {
                 return Some(());
@@ -349,6 +571,7 @@ extern "system" fn Java_rust_H_onGenericMotion(e: Env, _: Obj, view: Obj, event:
             if !down && !was_down {
                 return Some(());
             }
+            let now = uptime(e)?;
             consumed = true;
             let (trigger, delay) = state.button.on_button(down, now);
             if delay.is_some() {
@@ -364,8 +587,8 @@ extern "system" fn Java_rust_H_onGenericMotion(e: Env, _: Obj, view: Obj, event:
             }
             (trigger, delay)
         };
-        if let Some(cmd) = trigger {
-            start_swipe(e, view, cmd);
+        if let Some(gesture) = trigger {
+            perform_action(e, view, resolve_gesture(gesture));
         } else if let Some(ms) = delay {
             schedule(e, view, ms);
         }
@@ -415,7 +638,23 @@ extern "system" fn Java_rust_H_run(e: Env, _: Obj) {
             }
         }
 
-        // 2. Check pending S Pen hover button click / hold timers.
+        // 2. Complete pending second tap for S Pen double-tap Like.
+        let second_tap = {
+            let Ok(mut state) = STATE.lock() else {
+                return Some(());
+            };
+            if state.double_tap.as_ref().is_some_and(|dt| now >= dt.due_ms) {
+                state.double_tap.take()
+            } else {
+                None
+            }
+        };
+        if let Some(dt) = second_tap {
+            let _ = tap_once(e, dt.view, dt.x, dt.y);
+            e.drop_global(dt.view);
+        }
+
+        // 3. Check pending S Pen hover button click / hold timers.
         let pending = {
             let Ok(mut state) = STATE.lock() else {
                 return Some(());
@@ -428,9 +667,47 @@ extern "system" fn Java_rust_H_run(e: Env, _: Obj) {
             };
             (trigger, view)
         };
-        if let (Some(cmd), Some(view)) = pending {
-            start_swipe(e, view, cmd);
+        if let (Some(gesture), Some(view)) = pending {
+            perform_action(e, view, resolve_gesture(gesture));
             e.drop_global(view);
+        }
+
+        // 4. Advance Auto-Scroll timer if enabled and MainActivity is active.
+        let auto_due = {
+            let Ok(mut state) = STATE.lock() else {
+                return Some(());
+            };
+            let active = RUNTIME.get().is_some_and(Runtime::auto_scroll);
+            if active && state.auto_due_ms > 0 && now >= state.auto_due_ms {
+                let interval_ms = RUNTIME
+                    .get()
+                    .map_or(i64::from(DEFAULT_AUTO_SCROLL_SEC) * 1000, |r| {
+                        i64::from(r.auto_scroll_sec()) * 1000
+                    });
+                state.auto_due_ms = now + interval_ms;
+                Some((state.auto_view, state.auto_activity, interval_ms))
+            } else {
+                None
+            }
+        };
+        if let Some((Some(view), activity, interval_ms)) = auto_due {
+            let attached = e
+                .bool(view, c"isAttachedToWindow", c"()Z", &[])
+                .unwrap_or(false);
+            let focused = e
+                .bool(view, c"hasWindowFocus", c"()Z", &[])
+                .unwrap_or(false);
+            if !attached {
+                if let Ok(mut state) = STATE.lock() {
+                    state.auto_due_ms = 0;
+                }
+            } else {
+                let editing = activity.is_some_and(|act| is_editing_text(e, act));
+                if focused && !editing {
+                    start_swipe(e, view, SpenAction::Next);
+                }
+                let _ = schedule(e, view, interval_ms);
+            }
         }
         Some(())
     });
