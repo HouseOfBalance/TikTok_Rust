@@ -82,7 +82,7 @@ def verify(root, source):
     assert body.count("PlayerController;.applyRate:(F)V") == 2
     for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key", "hasGms",
                    "getSpeed", "speed", "watermark", "path", "redirect", "context",
-                   "settingsList", "profileTabs"):
+                   "settingsList", "profileTabs", "adaptVideo"):
         assert f"Lrust/H;.{method}:" in body, method
     assert "loadLibrary" in dump("classes2.dex")
     assert "onTouch" in dump("classes2.dex")

@@ -246,6 +246,26 @@ def sources(root):
     java(aw + "setting.ui.rvmpcompose.group.BaseGroupSettingsVM", """
         public java.util.List ba3(androidx.fragment.app.Fragment f) { return new java.util.ArrayList(); }
     """)
+    java(aw + "screenadaption.adaptionparams.ScreenAdaptionResult", """
+        public int topSpaceHeight, bottomSpaceHeight, screenHeight, screenWidth, statusBarHeight, appNavHeight;
+        public Integer virtualBarHeight;
+        public ScreenAdaptionResult(int a, int b, int c, int d, int e, int f, Integer g) {
+            this.topSpaceHeight = a; this.bottomSpaceHeight = b; this.screenHeight = c;
+            this.screenWidth = d; this.statusBarHeight = e; this.appNavHeight = f; this.virtualBarHeight = g;
+        }
+    """)
+    java(aw + "videoadaption.adaptionhandler.FeedScreenContext", """
+        public float statusBarHeight, screenWidth, screenHeight, topTabHeight, bottomBannerHeight, bottomTabHeight;
+        public FeedScreenContext(float a, float b, float c, float d, float e, float f, java.util.List g, java.util.List h) {
+            this.statusBarHeight = a; this.screenWidth = b; this.screenHeight = c;
+            this.topTabHeight = d; this.bottomBannerHeight = e; this.bottomTabHeight = f;
+        }
+    """)
+    java(aw + "videoadaption.adaptionparams.VideoAdaptionResult", """
+        public int width = 1080, height = 1920;
+        public Float translateX = 0f, translateY = 0f;
+        public void saveResultInner(View v) { if (v != null) v.setTranslationY(translateY); }
+    """)
 
     # Live black-screen fix stubs
     java("com.bytedance.android.livesdk.livesetting.watchlive.player.LiveColdStartCoverSCExp",

@@ -50,6 +50,12 @@ const REPORT_VIEW: &str =
 const SKYLIGHT: &str = "Lcom/ss/android/ugc/aweme/inbox/skylight/InboxSkylightWidgetV2;";
 const SETTINGS_VM: &str =
     "Lcom/ss/android/ugc/aweme/setting/ui/rvmpcompose/group/BaseGroupSettingsVM;";
+const SCREEN_ADAPT: &str =
+    "Lcom/ss/android/ugc/aweme/screenadaption/adaptionparams/ScreenAdaptionResult;";
+const FEED_SCREEN_CTX: &str =
+    "Lcom/ss/android/ugc/aweme/videoadaption/adaptionhandler/FeedScreenContext;";
+const VIDEO_ADAPT: &str =
+    "Lcom/ss/android/ugc/aweme/videoadaption/adaptionparams/VideoAdaptionResult;";
 
 const LIVE_COLD_COVER: &str =
     "Lcom/bytedance/android/livesdk/livesetting/watchlive/player/LiveColdStartCoverSCExp;";
@@ -84,6 +90,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "ghostProfile",
             "inboxSkylight",
             "settingsList",
+            "fullVideo",
         ],
     ),
     (
@@ -678,6 +685,61 @@ impl Plan {
             }
             return Ok(true);
         }
+        let this = m.regs - m.ins;
+        if instance
+            && m.class == SCREEN_ADAPT
+            && m.name == "<init>"
+            && m.params == ["I", "I", "I", "I", "I", "I", "Ljava/lang/Integer;"]
+        {
+            ensure!(this + 6 < 16, "unexpected ScreenAdaptionResult registers");
+            // Zero topSpaceHeight (p1), bottomSpaceHeight (p2), and appNavHeight (p6)
+            // so the feed container spans the full screen height without black letterbox bars.
+            out.push(Edit::insert(
+                m.id,
+                0,
+                vec![
+                    0x12 | ((this + 1) << 8),
+                    0x12 | ((this + 2) << 8),
+                    0x12 | ((this + 6) << 8),
+                ],
+            ));
+            self.hit("fullVideo");
+            return Ok(true);
+        }
+        if instance
+            && m.class == FEED_SCREEN_CTX
+            && m.name == "<init>"
+            && m.params == ["F", "F", "F", "F", "F", "F", LIST, LIST]
+        {
+            ensure!(this + 6 < 16, "unexpected FeedScreenContext registers");
+            // Zero statusBarHeight (p1), topTabHeight (p4), bottomBannerHeight (p5), bottomTabHeight (p6)
+            // so TikTok's multi-container video scaler uses the entire full-screen viewport.
+            out.push(Edit::insert(
+                m.id,
+                0,
+                vec![
+                    0x12 | ((this + 1) << 8),
+                    0x12 | ((this + 4) << 8),
+                    0x12 | ((this + 5) << 8),
+                    0x12 | ((this + 6) << 8),
+                ],
+            ));
+            self.hit("fullVideo");
+            return Ok(true);
+        }
+        if instance
+            && m.class == VIDEO_ADAPT
+            && m.name == "saveResultInner"
+            && m.ret == "V"
+            && m.params == [VIEW]
+        {
+            out.push(Edit::insert(m.id, 0, vec![0x0277, 0, this]).method(
+                1,
+                hook("adaptVideo(Ljava/lang/Object;Landroid/view/View;)V"),
+            ));
+            self.hit("fullVideo");
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -1000,6 +1062,7 @@ mod tests {
             "ghostProfile",
             "inboxSkylight",
             "settingsList",
+            "fullVideo",
             "context",
             "wrap",
             "init",

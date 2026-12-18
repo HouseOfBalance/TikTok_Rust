@@ -205,6 +205,24 @@ impl Env {
         self.checked(jni!(self, GetIntField, object, id))
     }
 
+    pub fn set_int_field(self, object: Obj, name: &CStr, value: i32) -> Option<()> {
+        let class = self.class_of(object)?;
+        let id = jni!(self, GetFieldID, class, name.as_ptr(), c"I".as_ptr());
+        jni!(self, DeleteLocalRef, class);
+        let id = self.reference(id)?;
+        jni!(self, SetIntField, object, id, value);
+        self.checked(())
+    }
+
+    pub fn set_obj_field(self, object: Obj, name: &CStr, sig: &CStr, value: Obj) -> Option<()> {
+        let class = self.class_of(object)?;
+        let id = jni!(self, GetFieldID, class, name.as_ptr(), sig.as_ptr());
+        jni!(self, DeleteLocalRef, class);
+        let id = self.reference(id)?;
+        jni!(self, SetObjectField, object, id, value);
+        self.checked(())
+    }
+
     pub fn static_field(self, owner: &CStr, name: &CStr, sig: &CStr) -> Option<Obj> {
         let class = self.class(owner)?;
         let id = match self.reference(jni!(

@@ -8,11 +8,14 @@ const TAB_LABELS: [&str; TAB_COUNT] = ["Trang chủ", "Cửa hàng", "Hộp thư
 
 const DOCK_ROOT_ID: i32 = 0x009e10;
 const DOCK_DROP_ID: i32 = 0x009e11;
+const DOCK_TOGGLE_ID: i32 = 0x009e12;
 const DOCK_TAB_BASE: i32 = 0x009e20;
 
-const GRAVITY_BOTTOM_CENTER: i32 = 81; // Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+const GRAVITY_BOTTOM_LEFT: i32 = 83; // Gravity.BOTTOM | Gravity.LEFT
+const GRAVITY_BOTTOM_RIGHT: i32 = 85; // Gravity.BOTTOM | Gravity.RIGHT
 const GRAVITY_CENTER: i32 = 17;
 const GRAVITY_LEFT_CENTER_V: i32 = 19; // Gravity.LEFT | Gravity.CENTER_VERTICAL
+const HAPTIC_KEYBOARD_TAP: i32 = 3;
 const ACTION_DOWN: i32 = 0;
 const ACTION_UP: i32 = 1;
 const ACTION_MOVE: i32 = 2;
@@ -90,6 +93,29 @@ pub(crate) fn compute_dock_bounds(
     let slack = (bar_h - dock_h).max(0);
     let bottom_margin = inset_below + (slack / 3).max(dp(density, 2.0));
     (dock_h, bottom_margin)
+}
+
+// Compute horizontal layout: dock shifted left so bottom-right corner stays free for the hidden toggle.
+// Returns (left_margin, dock_w, toggle_w, right_margin).
+pub(crate) fn compute_dock_layout(sw: i32, density: f32) -> (i32, i32, i32, i32) {
+    let left_margin = dp(density, 10.0);
+    let right_margin = dp(density, 8.0);
+    let toggle_w = dp(density, 52.0);
+    let gap = dp(density, 8.0);
+    let avail = sw - left_margin - right_margin - toggle_w - gap;
+    let dock_w = avail.min(dp(density, 344.0)).max(dp(density, 232.0));
+    (left_margin, dock_w, toggle_w, right_margin)
+}
+
+pub(crate) fn step_reveal(cur: f32, expanded: bool, dt: f32) -> (f32, bool) {
+    let target = if expanded { 1.0_f32 } else { 0.0_f32 };
+    let dt = dt.clamp(0.004, 0.040);
+    let next = cur + (target - cur) * (dt * 18.0).min(1.0);
+    if (target - next).abs() < 0.008 {
+        (target, false)
+    } else {
+        (next, true)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,14 +257,21 @@ struct DockState {
     decor: Option<Obj>,
     dock: Option<Obj>,
     drop: Option<Obj>,
+    toggle: Option<Obj>,
     tabs: [Option<Obj>; TAB_COUNT],
     stock_bar: Option<Obj>,
     stock_tabs: [Option<Obj>; TAB_COUNT],
     density: f32,
     pad_px: f32,
+    left_margin_px: i32,
     dock_w_px: f32,
     dock_h_px: i32,
+    toggle_w_px: i32,
+    right_margin_px: i32,
     bottom_margin_px: i32,
+    stock_visible: bool,
+    expanded: bool,
+    reveal: f32,
     night_mode: bool,
     light_mode: bool,
     animating: bool,
@@ -252,14 +285,21 @@ static DOCK: Mutex<DockState> = Mutex::new(DockState {
     decor: None,
     dock: None,
     drop: None,
+    toggle: None,
     tabs: [None; TAB_COUNT],
     stock_bar: None,
     stock_tabs: [None; TAB_COUNT],
     density: 2.5,
-    pad_px: 10.0,
-    dock_w_px: 900.0,
-    dock_h_px: 105,
+    pad_px: 9.0,
+    left_margin_px: 25,
+    dock_w_px: 760.0,
+    dock_h_px: 100,
+    toggle_w_px: 130,
+    right_margin_px: 20,
     bottom_margin_px: 45,
+    stock_visible: true,
+    expanded: false,
+    reveal: 0.0,
     night_mode: false,
     light_mode: false,
     animating: false,
@@ -284,6 +324,7 @@ fn drop_refs(e: Env, s: &mut DockState) {
         s.decor.take(),
         s.dock.take(),
         s.drop.take(),
+        s.toggle.take(),
         s.stock_bar.take(),
     ]
     .into_iter()
@@ -607,10 +648,14 @@ fn sync_chrome(e: Env, decor: Obj) {
             struct SyncVisual {
                 dock: Obj,
                 drop: Obj,
+                toggle: Option<Obj>,
                 tabs: [Option<Obj>; TAB_COUNT],
                 active: usize,
+                left_margin: i32,
                 dock_w: i32,
                 dock_h: i32,
+                toggle_w: i32,
+                right_margin: i32,
                 margin: i32,
                 pad: i32,
                 density: f32,
@@ -622,6 +667,7 @@ fn sync_chrome(e: Env, decor: Obj) {
 
             if let Ok(mut s) = DOCK.lock() {
                 s.night_mode = night_mode;
+                s.stock_visible = stock_visible;
                 if let Some(old) = s.stock_bar.replace(e.global(bar).unwrap_or(null_mut())) {
                     if !old.is_null() {
                         e.drop_global(old);
@@ -665,10 +711,14 @@ fn sync_chrome(e: Env, decor: Obj) {
                         visual = Some(SyncVisual {
                             dock,
                             drop,
+                            toggle: s.toggle,
                             tabs: s.tabs,
                             active: s.droplet.active,
+                            left_margin: s.left_margin_px,
                             dock_w: s.dock_w_px as i32,
                             dock_h: s.dock_h_px,
+                            toggle_w: s.toggle_w_px,
+                            right_margin: s.right_margin_px,
                             margin: s.bottom_margin_px,
                             pad: s.pad_px as i32,
                             density: s.density,
@@ -678,8 +728,16 @@ fn sync_chrome(e: Env, decor: Obj) {
                         });
                     }
                 }
-                if let Some(dock) = s.dock {
+                if let Some(toggle) = s.toggle {
                     let vis = if stock_visible { 0 } else { 8 };
+                    e.void(toggle, c"setVisibility", c"(I)V", &[int(vis)]);
+                }
+                if let Some(dock) = s.dock {
+                    let vis = if stock_visible && (s.expanded || s.reveal > 0.001) {
+                        0
+                    } else {
+                        8
+                    };
                     e.void(dock, c"setVisibility", c"(I)V", &[int(vis)]);
                 }
             } else {
@@ -694,13 +752,13 @@ fn sync_chrome(e: Env, decor: Obj) {
                     if let Some(dock_lp) = e.construct(
                         c"android/widget/FrameLayout$LayoutParams",
                         c"(III)V",
-                        &[int(v.dock_w), int(v.dock_h), int(GRAVITY_BOTTOM_CENTER)],
+                        &[int(v.dock_w), int(v.dock_h), int(GRAVITY_BOTTOM_LEFT)],
                     ) {
                         e.void(
                             dock_lp,
                             c"setMargins",
                             c"(IIII)V",
-                            &[int(0), int(0), int(0), int(v.margin)],
+                            &[int(v.left_margin), int(0), int(0), int(v.margin)],
                         );
                         e.void(
                             v.dock,
@@ -722,6 +780,28 @@ fn sync_chrome(e: Env, decor: Obj) {
                             &[obj(drop_lp)],
                         );
                         e.drop_local(drop_lp);
+                    }
+                    if let Some(toggle) = v.toggle {
+                        let toggle_h = v.dock_h.max(dp(v.density, 46.0));
+                        if let Some(t_lp) = e.construct(
+                            c"android/widget/FrameLayout$LayoutParams",
+                            c"(III)V",
+                            &[int(v.toggle_w), int(toggle_h), int(GRAVITY_BOTTOM_RIGHT)],
+                        ) {
+                            e.void(
+                                t_lp,
+                                c"setMargins",
+                                c"(IIII)V",
+                                &[int(0), int(0), int(v.right_margin), int(v.margin)],
+                            );
+                            e.void(
+                                toggle,
+                                c"setLayoutParams",
+                                c"(Landroid/view/ViewGroup$LayoutParams;)V",
+                                &[obj(t_lp)],
+                            );
+                            e.drop_local(t_lp);
+                        }
                     }
                 }
                 apply_glass_theme(e, v.dock, v.drop, v.dock_h, v.pad, v.density, v.light);
@@ -774,6 +854,20 @@ fn apply_droplet_transform(e: Env, drop: Obj, x: f32, sx: f32, sy: f32, dock_w: 
     e.void(drop, c"setScaleY", c"(F)V", &[float(sy)]);
 }
 
+fn apply_dock_reveal(e: Env, dock: Obj, reveal: f32, density: f32, stock_visible: bool) {
+    if !stock_visible || reveal <= 0.001 {
+        e.void(dock, c"setVisibility", c"(I)V", &[int(8)]);
+        return;
+    }
+    e.void(dock, c"setVisibility", c"(I)V", &[int(0)]);
+    e.void(dock, c"setAlpha", c"(F)V", &[float(reveal)]);
+    let slide = (1.0 - reveal) * dp(density, 34.0) as f32;
+    let scale = 0.90 + 0.10 * reveal;
+    e.void(dock, c"setTranslationX", c"(F)V", &[float(slide)]);
+    e.void(dock, c"setScaleX", c"(F)V", &[float(scale)]);
+    e.void(dock, c"setScaleY", c"(F)V", &[float(scale)]);
+}
+
 fn schedule_tick(e: Env, view: Obj, delay_ms: i64) {
     if let Some(r) = e.construct(c"rust/H", c"()V", &[]) {
         e.bool(
@@ -789,11 +883,9 @@ fn schedule_tick(e: Env, view: Obj, delay_ms: i64) {
 fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
     let density = e.density(activity).unwrap_or(2.5);
     let sw = screen_width(e, activity, density);
-    let dock_w = (sw - dp(density, 20.0))
-        .min(dp(density, 388.0))
-        .max(dp(density, 280.0));
-    let dock_h = dp(density, 42.0);
-    let pad = dp(density, 4.0);
+    let (left_margin, dock_w, toggle_w, right_margin) = compute_dock_layout(sw, density);
+    let dock_h = dp(density, 40.0);
+    let pad = dp(density, 3.5);
     let slot_w = ((dock_w - pad * 2) / TAB_COUNT as i32).max(1);
     let drop_h = dock_h - pad * 2;
     let bottom_margin = dp(density, 18.0);
@@ -812,6 +904,9 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         &[int(pad), int(pad), int(pad), int(pad)],
     );
     e.void(dock, c"setClickable", c"(Z)V", &[boolean(true)]);
+    // Start collapsed so full-screen video is completely unobstructed until corner toggle is tapped.
+    e.void(dock, c"setVisibility", c"(I)V", &[int(8)]);
+    e.void(dock, c"setAlpha", c"(F)V", &[float(0.0)]);
 
     // Liquid glass water-drop lens indicator behind tab labels.
     let drop = e.construct(
@@ -856,7 +951,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
             &[e.string(label)?],
         );
         e.void(tv, c"setSingleLine", c"(Z)V", &[boolean(true)]);
-        e.void(tv, c"setTextSize", c"(F)V", &[float(11.5)]);
+        e.void(tv, c"setTextSize", c"(F)V", &[float(10.5)]);
         e.void(tv, c"setGravity", c"(I)V", &[int(GRAVITY_CENTER)]);
         e.void(
             tv,
@@ -900,13 +995,13 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
     let dock_lp = e.construct(
         c"android/widget/FrameLayout$LayoutParams",
         c"(III)V",
-        &[int(dock_w), int(dock_h), int(GRAVITY_BOTTOM_CENTER)],
+        &[int(dock_w), int(dock_h), int(GRAVITY_BOTTOM_LEFT)],
     )?;
     e.void(
         dock_lp,
         c"setMargins",
         c"(IIII)V",
-        &[int(0), int(0), int(0), int(bottom_margin)],
+        &[int(left_margin), int(0), int(0), int(bottom_margin)],
     );
     e.void(
         decor,
@@ -915,18 +1010,59 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         &[obj(dock), obj(dock_lp)],
     )?;
 
+    // Invisible bottom-right corner toggle button (alpha = 0, always reachable on the 4 main tabs).
+    let toggle = e.construct(
+        c"android/view/View",
+        c"(Landroid/content/Context;)V",
+        &[obj(activity)],
+    )?;
+    e.void(toggle, c"setId", c"(I)V", &[int(DOCK_TOGGLE_ID)]);
+    e.void(toggle, c"setAlpha", c"(F)V", &[float(0.0)]);
+    e.void(toggle, c"setClickable", c"(Z)V", &[boolean(true)]);
+    e.void(
+        toggle,
+        c"setOnTouchListener",
+        c"(Landroid/view/View$OnTouchListener;)V",
+        &[obj(listener)],
+    )?;
+    let toggle_h = dock_h.max(dp(density, 46.0));
+    let toggle_lp = e.construct(
+        c"android/widget/FrameLayout$LayoutParams",
+        c"(III)V",
+        &[int(toggle_w), int(toggle_h), int(GRAVITY_BOTTOM_RIGHT)],
+    )?;
+    e.void(
+        toggle_lp,
+        c"setMargins",
+        c"(IIII)V",
+        &[int(0), int(0), int(right_margin), int(bottom_margin)],
+    );
+    e.void(
+        decor,
+        c"addView",
+        c"(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+        &[obj(toggle), obj(toggle_lp)],
+    )?;
+
     update_tab_styles(e, &tab_globals, 0, false);
     if let Ok(mut s) = DOCK.lock() {
         drop_refs(e, &mut s);
         s.decor = e.global(decor);
         s.dock = e.global(dock);
         s.drop = e.global(drop);
+        s.toggle = e.global(toggle);
         s.tabs = tab_globals;
         s.density = density;
         s.pad_px = pad as f32;
+        s.left_margin_px = left_margin;
         s.dock_w_px = dock_w as f32;
         s.dock_h_px = dock_h;
+        s.toggle_w_px = toggle_w;
+        s.right_margin_px = right_margin;
         s.bottom_margin_px = bottom_margin;
+        s.stock_visible = true;
+        s.expanded = false;
+        s.reveal = 0.0;
         s.night_mode = night_mode;
         s.light_mode = false;
         s.droplet = DropletState::default();
@@ -965,6 +1101,19 @@ pub(crate) fn tick(e: Env, now: i64) {
     if !ui_enabled() {
         return;
     }
+    struct AnimFrame {
+        dock: Option<Obj>,
+        drop: Option<Obj>,
+        x: f32,
+        sx: f32,
+        sy: f32,
+        dock_w: f32,
+        pad: f32,
+        reveal: f32,
+        density: f32,
+        stock_visible: bool,
+        running: bool,
+    }
     let work = {
         let Ok(mut s) = DOCK.lock() else {
             return;
@@ -983,12 +1132,27 @@ pub(crate) fn tick(e: Env, now: i64) {
                 0.016
             };
             s.last_tick_ms = now;
-            let (sx, sy, running) = s.droplet.step(dt);
+            let (sx, sy, drop_run) = s.droplet.step(dt);
+            let (next_rev, rev_run) = step_reveal(s.reveal, s.expanded, dt);
+            s.reveal = next_rev;
+            let running = drop_run || rev_run;
             s.animating = running;
             if !running {
                 s.last_tick_ms = 0;
             }
-            Some((s.drop, s.droplet.x, sx, sy, s.dock_w_px, s.pad_px, running))
+            Some(AnimFrame {
+                dock: s.dock,
+                drop: s.drop,
+                x: s.droplet.x,
+                sx,
+                sy,
+                dock_w: s.dock_w_px,
+                pad: s.pad_px,
+                reveal: s.reveal,
+                density: s.density,
+                stock_visible: s.stock_visible,
+                running,
+            })
         } else {
             None
         };
@@ -1005,9 +1169,14 @@ pub(crate) fn tick(e: Env, now: i64) {
         }
         return;
     }
-    if let Some((Some(drop), x, sx, sy, dock_w, pad, running)) = anim {
-        apply_droplet_transform(e, drop, x, sx, sy, dock_w, pad);
-        if running {
+    if let Some(f) = anim {
+        if let Some(dock) = f.dock {
+            apply_dock_reveal(e, dock, f.reveal, f.density, f.stock_visible);
+        }
+        if let Some(drop) = f.drop {
+            apply_droplet_transform(e, drop, f.x, f.sx, f.sy, f.dock_w, f.pad);
+        }
+        if f.running {
             schedule_tick(e, decor, ANIM_STEP_MS);
         }
     }
@@ -1029,11 +1198,55 @@ extern "system" fn Java_rust_H_onTouch(e: Env, _: Obj, view: Obj, event: Obj) ->
     }
     let mut handled = false;
     let _ = e.frame(16, || {
-        if e.int(view, c"getId", c"()I", &[])? != DOCK_ROOT_ID {
+        let id = e.int(view, c"getId", c"()I", &[])?;
+        let action = e.int(event, c"getActionMasked", c"()I", &[])?;
+        if id == DOCK_TOGGLE_ID {
+            handled = true;
+            if action == ACTION_DOWN {
+                if let Some(parent) =
+                    e.call(view, c"getParent", c"()Landroid/view/ViewParent;", &[])
+                {
+                    e.void(
+                        parent,
+                        c"requestDisallowInterceptTouchEvent",
+                        c"(Z)V",
+                        &[boolean(true)],
+                    );
+                    e.drop_local(parent);
+                }
+            } else if action == ACTION_UP {
+                let state = {
+                    let Ok(mut s) = DOCK.lock() else {
+                        return Some(());
+                    };
+                    s.expanded = !s.expanded;
+                    s.animating = true;
+                    s.last_tick_ms = 0;
+                    if s.expanded && s.reveal < 0.05 {
+                        s.reveal = 0.05;
+                    }
+                    (s.decor, s.dock, s.reveal, s.density, s.stock_visible)
+                };
+                let (decor, dock, reveal, density, stock_visible) = state;
+                e.bool(
+                    view,
+                    c"performHapticFeedback",
+                    c"(I)Z",
+                    &[int(HAPTIC_KEYBOARD_TAP)],
+                );
+                if let Some(dock) = dock {
+                    apply_dock_reveal(e, dock, reveal, density, stock_visible);
+                }
+                if let Some(decor) = decor {
+                    schedule_tick(e, decor, ANIM_STEP_MS);
+                }
+            }
+            return Some(());
+        }
+        if id != DOCK_ROOT_ID {
             return Some(());
         }
         handled = true;
-        let action = e.int(event, c"getActionMasked", c"()I", &[])?;
         if action == ACTION_DOWN {
             if let Some(parent) = e.call(view, c"getParent", c"()Landroid/view/ViewParent;", &[]) {
                 e.void(

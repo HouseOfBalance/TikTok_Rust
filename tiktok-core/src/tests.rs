@@ -280,7 +280,7 @@ fn settings_and_profile_tab_filters_drop_only_requested_items() {
 
 #[test]
 fn dock_aligns_cleanly_inside_stock_bottom_bar() {
-    use crate::dock::compute_dock_bounds;
+    use crate::dock::{compute_dock_bounds, compute_dock_layout, step_reveal};
 
     // Galaxy Note 10 Lite (1440x3200, density=3.6, gesture nav #osm at 2970..3146)
     let (h, margin) = compute_dock_bounds(3200, 2970, 176, 3.6);
@@ -301,6 +301,59 @@ fn dock_aligns_cleanly_inside_stock_bottom_bar() {
         bottom3 <= 2256,
         "dock bottom {bottom3} must stay above 3-button nav"
     );
+
+    // Shifted-left layout leaves a clean gap before the bottom-right corner toggle button
+    for (sw, density) in [(1440, 3.6_f32), (1080, 3.0_f32)] {
+        let (left, dock_w, toggle_w, right) = compute_dock_layout(sw, density);
+        let dock_right = left + dock_w;
+        let toggle_left = sw - right - toggle_w;
+        assert!(
+            dock_right < toggle_left,
+            "dock right {dock_right} must clear toggle left {toggle_left}"
+        );
+    }
+
+    // Reveal animation opens 0 -> 1 and closes 1 -> 0 smoothly
+    let mut rev = 0.0_f32;
+    let mut running = true;
+    for _ in 0..40 {
+        let (n, more) = step_reveal(rev, true, 0.016);
+        rev = n;
+        running = more;
+        if !running {
+            break;
+        }
+    }
+    assert!(!running && (rev - 1.0).abs() < 0.001);
+    for _ in 0..40 {
+        let (n, more) = step_reveal(rev, false, 0.016);
+        rev = n;
+        running = more;
+        if !running {
+            break;
+        }
+    }
+    assert!(!running && rev.abs() < 0.001);
+}
+
+#[test]
+fn fullscreen_video_expands_portrait_without_cropping_landscape() {
+    // Standard 9:16 portrait video on 20:9 screen fills 100% height proportionally
+    assert_eq!(
+        hooks::expand_portrait_video(1440, 2560, 1440, 3146),
+        Some((1770, 3146))
+    );
+    // Tall 9:19.5 video fills 100% height
+    assert_eq!(
+        hooks::expand_portrait_video(1440, 3100, 1440, 3146),
+        Some((1461, 3146))
+    );
+    // 16:9 landscape, 1:1 square, and 3:4 videos remain untouched
+    assert_eq!(hooks::expand_portrait_video(1440, 810, 1440, 3146), None);
+    assert_eq!(hooks::expand_portrait_video(1440, 1440, 1440, 3146), None);
+    assert_eq!(hooks::expand_portrait_video(1440, 1920, 1440, 3146), None);
+    // Already full-height video needs no change
+    assert_eq!(hooks::expand_portrait_video(1770, 3146, 1440, 3146), None);
 }
 
 #[test]

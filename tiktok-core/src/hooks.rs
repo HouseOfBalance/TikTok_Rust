@@ -102,6 +102,98 @@ pub(crate) fn keep_profile_tab_name(name: &str) -> bool {
     )
 }
 
+// Proportionally expand vertical portrait videos (h/w >= 1.35) to fill the full viewport height.
+// Landscape (16:9), square (1:1), and 3:4 videos are left untouched; side crop is capped at 1.38x.
+pub(crate) fn expand_portrait_video(w: i32, h: i32, pw: i32, ph: i32) -> Option<(i32, i32)> {
+    if w <= 0 || h <= 0 || pw <= 0 || ph <= pw {
+        return None;
+    }
+    let ratio = h as f64 / w as f64;
+    if ratio < 1.35 || h >= ph {
+        return None;
+    }
+    let target_w = ((w as f64) * (ph as f64) / (h as f64)).round() as i32;
+    let max_w = ((pw as f64) * 1.38).round() as i32;
+    if target_w <= max_w {
+        Some((target_w.max(pw), ph))
+    } else {
+        let capped_h = ((h as f64) * (max_w as f64) / (w as f64)).round() as i32;
+        (capped_h > h).then_some((max_w, capped_h.min(ph)))
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, result: Obj, view: Obj) {
+    if result.is_null() || view.is_null() || RUNTIME.get().is_some_and(|r| !r.config.ui) {
+        return;
+    }
+    let _ = e.frame(16, || {
+        let w = e.int_field(result, c"width")?;
+        let h = e.int_field(result, c"height")?;
+        let mut pw = 0;
+        let mut ph = 0;
+        if let Some(parent) = e.call(view, c"getParent", c"()Landroid/view/ViewParent;", &[]) {
+            if let Some(v_cls) = e.class(c"android/view/View") {
+                if e.instance_of(parent, v_cls) {
+                    pw = e.int(parent, c"getWidth", c"()I", &[]).unwrap_or(0);
+                    ph = e.int(parent, c"getHeight", c"()I", &[]).unwrap_or(0);
+                }
+                e.drop_local(v_cls);
+            }
+            e.drop_local(parent);
+        }
+        if pw <= 0 || ph <= 0 {
+            if let Some(res) = e.call(
+                view,
+                c"getResources",
+                c"()Landroid/content/res/Resources;",
+                &[],
+            ) {
+                if let Some(dm) = e.call(
+                    res,
+                    c"getDisplayMetrics",
+                    c"()Landroid/util/DisplayMetrics;",
+                    &[],
+                ) {
+                    pw = e.int_field(dm, c"widthPixels").unwrap_or(0);
+                    ph = e.int_field(dm, c"heightPixels").unwrap_or(0);
+                    e.drop_local(dm);
+                }
+                e.drop_local(res);
+            }
+        }
+        let (new_w, new_h) = expand_portrait_video(w, h, pw, ph)?;
+        e.set_int_field(result, c"width", new_w);
+        e.set_int_field(result, c"height", new_h);
+        if let Some(zero) = e.static_obj(
+            c"java/lang/Float",
+            c"valueOf",
+            c"(F)Ljava/lang/Float;",
+            &[float(0.0)],
+        ) {
+            e.set_obj_field(result, c"translateX", c"Ljava/lang/Float;", zero);
+            e.set_obj_field(result, c"translateY", c"Ljava/lang/Float;", zero);
+            e.drop_local(zero);
+        }
+        // Ensure symmetrical center-crop if the video surface sits inside a FrameLayout.
+        if let Some(lp) = e.call(
+            view,
+            c"getLayoutParams",
+            c"()Landroid/view/ViewGroup$LayoutParams;",
+            &[],
+        ) {
+            if let Some(flp_cls) = e.class(c"android/widget/FrameLayout$LayoutParams") {
+                if e.instance_of(lp, flp_cls) {
+                    e.set_int_field(lp, c"gravity", 17);
+                }
+                e.drop_local(flp_cls);
+            }
+            e.drop_local(lp);
+        }
+        Some(())
+    });
+}
+
 fn filter_list_by(e: Env, list: Obj, mut remove_item: impl FnMut(Env, Obj) -> bool) -> Option<()> {
     if list.is_null() {
         return Some(());
