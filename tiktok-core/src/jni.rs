@@ -197,6 +197,45 @@ impl Env {
         self.reference(jni!(self, GetObjectField, object, id))
     }
 
+    pub fn int_field(self, object: Obj, name: &CStr) -> Option<i32> {
+        let class = self.class_of(object)?;
+        let id = jni!(self, GetFieldID, class, name.as_ptr(), c"I".as_ptr());
+        jni!(self, DeleteLocalRef, class);
+        let id = self.reference(id)?;
+        self.checked(jni!(self, GetIntField, object, id))
+    }
+
+    pub fn static_field(self, owner: &CStr, name: &CStr, sig: &CStr) -> Option<Obj> {
+        let class = self.class(owner)?;
+        let id = match self.reference(jni!(
+            self,
+            GetStaticFieldID,
+            class,
+            name.as_ptr(),
+            sig.as_ptr()
+        )) {
+            Some(id) => id,
+            None => {
+                self.drop_local(class);
+                return None;
+            }
+        };
+        let val = self.reference(jni!(self, GetStaticObjectField, class, id));
+        self.drop_local(class);
+        val
+    }
+
+    pub fn int_array(self, values: &[i32]) -> Option<Obj> {
+        let len = i32::try_from(values.len()).ok()?;
+        let arr = self.reference(jni!(self, NewIntArray, len))?;
+        jni!(self, SetIntArrayRegion, arr, 0, len, values.as_ptr());
+        if self.checked(()).is_none() {
+            self.drop_local(arr);
+            return None;
+        }
+        Some(arr)
+    }
+
     pub fn density(self, context: Obj) -> Option<f32> {
         let res = self.call(
             context,

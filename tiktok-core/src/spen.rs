@@ -402,14 +402,13 @@ fn perform_action(e: Env, view: Obj, action: SpenAction) {
                 let next = !r.auto_scroll();
                 r.set_auto_scroll(e, next);
                 sync_auto_scroll(e, None, view);
-                crate::overlay::refresh(e, view);
             }
         }
         SpenAction::Off => {}
     }
 }
 
-pub(crate) fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
+fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
     let enabled = RUNTIME.get().is_some_and(Runtime::auto_scroll);
     let interval_ms = RUNTIME
         .get()
@@ -502,7 +501,7 @@ extern "system" fn Java_rust_H_attach(e: Env, _: Obj, activity: Obj) {
             c"(Landroid/view/View$OnGenericMotionListener;)V",
             &[obj(listener)],
         );
-        crate::overlay::attach(e, activity, view);
+        crate::dock::attach(e, activity, view);
         sync_auto_scroll(e, Some(activity), view);
         Some(())
     });
@@ -601,6 +600,9 @@ extern "system" fn Java_rust_H_onGenericMotion(e: Env, _: Obj, view: Obj, event:
 extern "system" fn Java_rust_H_run(e: Env, _: Obj) {
     let _ = e.frame(16, || {
         let now = uptime(e)?;
+
+        // 0. Advance Liquid Glass dock water-drop physics & top/bottom chrome sync.
+        crate::dock::tick(e, now);
 
         // 1. Advance active swipe animation step, if any.
         let step_work = {

@@ -62,6 +62,88 @@ extern "system" fn Java_rust_H_follow(e: Env, _: Obj, list: Obj) {
     filter(e, list, true);
 }
 
+pub(crate) fn hide_settings_key(key: &str) -> bool {
+    matches!(
+        key,
+        "my_wallet"
+            | "wallet"
+            | "balance"
+            | "analytics"
+            | "manage_posts"
+            | "tiktok_plus_benefits"
+            | "tiktok_plus"
+            | "join_amplify"
+            | "referral_invite_friends"
+            | "commercial_content_library"
+            | "setting_ads"
+            | "ads"
+            | "switch_inbox_mode"
+            | "creator_tools"
+            | "creator_center"
+            | "creator_marketplace"
+            | "business_suite"
+            | "business_account"
+            | "business_center"
+            | "promote"
+    )
+}
+
+pub(crate) fn hide_profile_tab(name: &str) -> bool {
+    matches!(
+        name,
+        "profile_tab_repost"
+            | "profile_tab_private"
+            | "profile_tab_ecommerce_showcase"
+            | "profile_tab_ecommerce_store"
+            | "profile_tab_sticker_store"
+            | "profile_tab_business_page"
+    )
+}
+
+fn filter_list_by(e: Env, list: Obj, mut remove_item: impl FnMut(Env, Obj) -> bool) -> Option<()> {
+    if list.is_null() {
+        return Some(());
+    }
+    e.frame(16, || {
+        let iter = e.call(list, c"iterator", c"()Ljava/util/Iterator;", &[])?;
+        let iter_cls = e.class_of(iter)?;
+        let has_next = e.method_id(iter_cls, c"hasNext", c"()Z")?;
+        let next = e.method_id(iter_cls, c"next", c"()Ljava/lang/Object;")?;
+        let remove = e.method_id(iter_cls, c"remove", c"()V")?;
+        e.drop_local(iter_cls);
+        while e.call_bool_id(iter, has_next, &[])? {
+            let _ = e.frame(8, || {
+                let item = e.call_nullable_id(iter, next, &[])?;
+                if !item.is_null() && remove_item(e, item) {
+                    let _ = e.call_void_id(iter, remove, &[]);
+                }
+                Some(())
+            });
+        }
+        Some(())
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_rust_H_settingsList(e: Env, _: Obj, list: Obj) {
+    let _ = filter_list_by(e, list, |e, item| {
+        e.call(item, c"getKey", c"()Ljava/lang/String;", &[])
+            .and_then(|s| e.read(s))
+            .is_some_and(|k| hide_settings_key(&k))
+    });
+}
+
+#[no_mangle]
+extern "system" fn Java_rust_H_profileTabs(e: Env, _: Obj, list: Obj) {
+    let _ = filter_list_by(e, list, |e, item| {
+        let name = e
+            .field(item, c"componentName", c"Ljava/lang/String;")
+            .or_else(|| e.field(item, c"componentId", c"Ljava/lang/String;"))
+            .and_then(|s| e.read(s));
+        name.is_some_and(|n| hide_profile_tab(&n))
+    });
+}
+
 // Process-lifetime JNI method/class cache for hot-path feed filtering.
 // All jclass entries are GlobalRefs; jmethodIDs are process-constant in ART.
 struct FeedIds {
@@ -142,8 +224,7 @@ impl FeedIds {
         let stats_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/AwemeStatistics");
         let video_cls = e.class(c"com/ss/android/ugc/aweme/feed/model/Video");
         let ids = Self {
-            list_iterator: list_cls
-                .and_then(|c| mid(c, c"iterator", c"()Ljava/util/Iterator;")),
+            list_iterator: list_cls.and_then(|c| mid(c, c"iterator", c"()Ljava/util/Iterator;")),
             iter_has_next: iter_cls.and_then(|c| mid(c, c"hasNext", c"()Z")),
             iter_next: iter_cls.and_then(|c| mid(c, c"next", c"()Ljava/lang/Object;")),
             iter_remove: iter_cls.and_then(|c| mid(c, c"remove", c"()V")),

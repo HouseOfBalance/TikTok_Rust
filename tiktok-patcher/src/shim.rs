@@ -13,8 +13,10 @@ const KEY_EVENT: &str = "Landroid/view/KeyEvent;";
 const MOTION_EVENT: &str = "Landroid/view/MotionEvent;";
 const CLICK: &str = "Landroid/view/View$OnClickListener;";
 const GENERIC: &str = "Landroid/view/View$OnGenericMotionListener;";
+const TOUCH: &str = "Landroid/view/View$OnTouchListener;";
 const RUNNABLE: &str = "Ljava/lang/Runnable;";
 const INTENT: &str = "Landroid/content/Intent;";
+const LIST: &str = "Ljava/util/List;";
 
 fn push(d: &mut Vec<u8>, n: usize) {
     d.extend((n as u32).to_le_bytes());
@@ -48,7 +50,7 @@ fn code(d: &mut Vec<u8>, ins: u16, words: &[u16]) -> usize {
 }
 
 fn is_virtual(owner: &str, name: &str) -> bool {
-    owner == H && matches!(name, "onClick" | "onGenericMotion" | "run")
+    owner == H && matches!(name, "onClick" | "onGenericMotion" | "onTouch" | "run")
 }
 
 pub fn build() -> Vec<u8> {
@@ -60,12 +62,15 @@ pub fn build() -> Vec<u8> {
         (H, "<clinit>", ("V", &[])),
         (H, "onClick", ("V", &[VIEW])),
         (H, "onGenericMotion", ("Z", &[VIEW, MOTION_EVENT])),
+        (H, "onTouch", ("Z", &[VIEW, MOTION_EVENT])),
         (H, "run", ("V", &[])),
         (H, "attach", ("V", &[ACTIVITY])),
         (H, "key", ("Z", &[ACTIVITY, KEY_EVENT])),
         (H, "context", ("V", &["Landroid/content/Context;"])),
         (H, "feed", ("V", &[OBJECT])),
         (H, "follow", ("V", &[OBJECT])),
+        (H, "settingsList", ("V", &[LIST])),
+        (H, "profileTabs", ("V", &[LIST])),
         (H, "sanitize", (STRING, &[STRING])),
         (H, "hasGms", ("Z", &[])),
         (H, "redirect", (INTENT, &[INTENT])),
@@ -80,8 +85,8 @@ pub fn build() -> Vec<u8> {
     let mut protos: Vec<_> = methods.iter().map(|m| m.2).collect();
     protos.sort_unstable();
     protos.dedup();
-    let ifaces: &[&str] = &[CLICK, GENERIC, RUNNABLE];
-    let mut types = vec![OBJECT, SYSTEM, H, CLICK, GENERIC, RUNNABLE];
+    let ifaces: &[&str] = &[CLICK, GENERIC, TOUCH, RUNNABLE];
+    let mut types = vec![OBJECT, SYSTEM, H, CLICK, GENERIC, TOUCH, RUNNABLE];
     let mut lists = vec![ifaces];
     let mut strings = vec!["tiktok_core"];
     let mut shorties = Vec::new();
@@ -272,9 +277,12 @@ mod tests {
             "Lrust/H;",
             "onClick",
             "onGenericMotion",
+            "onTouch",
             "run",
             "attach",
             "key",
+            "settingsList",
+            "profileTabs",
             "hasGms",
             "loadLibrary",
             "tiktok_core",

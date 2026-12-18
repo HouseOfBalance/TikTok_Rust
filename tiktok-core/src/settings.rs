@@ -1,21 +1,18 @@
 #![allow(non_snake_case)]
 use crate::{
-    jni::*, overlay, parse_range, preferences::*, speed_label, valid_path, AUTO_SCROLL_SECS,
-    SPEEDS,
+    jni::*, parse_range, preferences::*, speed_label, valid_path, AUTO_SCROLL_SECS, SPEEDS,
 };
 use std::ptr::null_mut;
 
-pub(crate) const BG_OLED: i32 = 0xFF000000_u32 as i32;
-pub(crate) const BG_CARD: i32 = 0xFF121216_u32 as i32;
-pub(crate) const BG_INPUT: i32 = 0xFF1A1A22_u32 as i32;
-pub(crate) const BG_PILL: i32 = 0xFF1E1E28_u32 as i32;
-pub(crate) const BG_HUD: i32 = 0xCC0C0C0D_u32 as i32;
-pub(crate) const BORDER: i32 = 0xFF272732_u32 as i32;
-pub(crate) const BORDER_HUD: i32 = 0x44F8FAFC_u32 as i32;
-pub(crate) const ACCENT: i32 = 0xFFE11D48_u32 as i32;
-pub(crate) const FG_PRIMARY: i32 = 0xFFF8FAFC_u32 as i32;
-pub(crate) const FG_MUTED: i32 = 0xFF94A3B8_u32 as i32;
-pub(crate) const FG_ON_ACCENT: i32 = 0xFFFFFFFF_u32 as i32;
+const BG_OLED: i32 = 0xFF000000_u32 as i32;
+const BG_CARD: i32 = 0xFF11131B_u32 as i32;
+const BG_INPUT: i32 = 0xFF181B26_u32 as i32;
+const BG_PILL: i32 = 0xFF1C202D_u32 as i32;
+const BORDER: i32 = 0xFF282E40_u32 as i32;
+const ACCENT: i32 = 0xFFE11D48_u32 as i32;
+const FG_PRIMARY: i32 = 0xFFF8FAFC_u32 as i32;
+const FG_MUTED: i32 = 0xFF94A3B8_u32 as i32;
+const FG_ON_ACCENT: i32 = 0xFFFFFFFF_u32 as i32;
 
 const OPEN: i32 = 0x009f00;
 const SAVE: i32 = 0x009f01;
@@ -34,7 +31,6 @@ const GRAVITY_CENTER: i32 = 17;
 
 const TOGGLES: &[(&str, &str, bool)] = &[
     (AUTO_SCROLL, "Auto-Scroll feed", false),
-    (HUD_PILL, "Quick Pill HUD overlay", true),
     ("remove_ads", "Remove feed ads & promo music", true),
     ("hide_shop", "Hide TikTok Shop posts", false),
     ("hide_live", "Hide livestreams & replays", false),
@@ -89,7 +85,7 @@ pub(crate) fn dp(density: f32, val: f32) -> i32 {
     (val * density).round() as i32
 }
 
-pub(crate) fn set_bg(e: Env, v: Obj, fill: i32, stroke: i32, radius: f32, stroke_w: i32) {
+fn set_bg(e: Env, v: Obj, fill: i32, stroke: i32, radius: f32, stroke_w: i32) {
     let Some(bg) = e.construct(c"android/graphics/drawable/GradientDrawable", c"()V", &[]) else {
         return;
     };
@@ -107,7 +103,7 @@ pub(crate) fn set_bg(e: Env, v: Obj, fill: i32, stroke: i32, radius: f32, stroke
     e.drop_local(bg);
 }
 
-pub(crate) fn toast(e: Env, ctx: Obj, msg: &str) {
+fn toast(e: Env, ctx: Obj, msg: &str) {
     let Some(text) = e.string(msg) else {
         return;
     };
@@ -210,7 +206,14 @@ fn card(e: Env, ctx: Obj, parent: Obj, density: f32, heading: &str) -> Option<Ob
         c"(IIII)V",
         &[int(pad), int(pad), int(pad), int(pad)],
     )?;
-    set_bg(e, box_view, BG_CARD, BORDER, density * 16.0, dp(density, 1.0));
+    set_bg(
+        e,
+        box_view,
+        BG_CARD,
+        BORDER,
+        density * 16.0,
+        dp(density, 1.0),
+    );
     let title = styled_label(e, ctx, box_view, heading, 13.0, ACCENT, true)?;
     e.void(
         title,
@@ -353,7 +356,12 @@ fn add_input(e: Env, ctx: Obj, parent: Obj, density: f32, r: &Runtime, idx: usiz
         caption,
         c"setPadding",
         c"(IIII)V",
-        &[int(0), int(dp(density, 10.0)), int(0), int(dp(density, 4.0))],
+        &[
+            int(0),
+            int(dp(density, 10.0)),
+            int(0),
+            int(dp(density, 4.0)),
+        ],
     );
     e.void(caption, c"setLabelFor", c"(I)V", &[int(id)]);
     let input = view(e, ctx, c"android/widget/EditText")?;
@@ -377,7 +385,12 @@ fn add_input(e: Env, ctx: Obj, parent: Obj, density: f32, r: &Runtime, idx: usiz
         c"(Ljava/lang/CharSequence;)V",
         &[e.string(hint)?],
     )?;
-    e.void(input, c"setMinimumHeight", c"(I)V", &[int(dp(density, 48.0))]);
+    e.void(
+        input,
+        c"setMinimumHeight",
+        c"(I)V",
+        &[int(dp(density, 48.0))],
+    );
     e.void(
         input,
         c"setPadding",
@@ -464,7 +477,7 @@ fn wrap(e: Env, fragment: Obj, content: Obj) -> Option<Obj> {
     Some(layout)
 }
 
-pub(crate) fn open_settings(e: Env, ctx: Obj) -> Option<()> {
+fn open_settings(e: Env, ctx: Obj) -> Option<()> {
     let activity = e.class(ACTIVITY)?;
     let intent = e.construct(
         c"android/content/Intent",
@@ -523,14 +536,18 @@ fn init(e: Env, activity: Obj) -> Option<()> {
         e,
         activity,
         form,
-        concat!("v", env!("CARGO_PKG_VERSION"), " • Switches & pills auto-save"),
+        concat!(
+            "v",
+            env!("CARGO_PKG_VERSION"),
+            " • Switches & pills auto-save"
+        ),
         13.0,
         FG_MUTED,
         false,
     )?;
 
-    // 1. Playback & HUD Card
-    let playback = card(e, activity, form, density, "PLAYBACK & HUD")?;
+    // 1. Playback Card
+    let playback = card(e, activity, form, density, "PLAYBACK")?;
     styled_label(
         e,
         activity,
@@ -578,12 +595,11 @@ fn init(e: Env, activity: Obj) -> Option<()> {
         &["10s", "15s", "25s", "40s"],
         sec_idx,
     )?;
-    add_switch(e, activity, playback, density, r, 1)?; // Quick Pill HUD
 
     // 2. Feed Filter Card
     if r.config.feed {
         let feed_card = card(e, activity, form, density, "FEED FILTER")?;
-        for idx in 2..=6 {
+        for idx in 1..=5 {
             e.frame(24, || add_switch(e, activity, feed_card, density, r, idx))?;
         }
         for idx in 0..=3 {
@@ -594,7 +610,7 @@ fn init(e: Env, activity: Obj) -> Option<()> {
     // 3. S Pen Pro Card
     if r.config.spen {
         let spen_card = card(e, activity, form, density, "S PEN PRO")?;
-        add_switch(e, activity, spen_card, density, r, 7)?;
+        add_switch(e, activity, spen_card, density, r, 6)?;
         styled_label(
             e,
             activity,
@@ -637,11 +653,11 @@ fn init(e: Env, activity: Obj) -> Option<()> {
     if r.config.download || r.config.share {
         let dl_card = card(e, activity, form, density, "DOWNLOADS & SHARING")?;
         if r.config.download {
-            add_switch(e, activity, dl_card, density, r, 8)?;
+            add_switch(e, activity, dl_card, density, r, 7)?;
             add_input(e, activity, dl_card, density, r, 4)?;
         }
         if r.config.share {
-            add_switch(e, activity, dl_card, density, r, 9)?;
+            add_switch(e, activity, dl_card, density, r, 8)?;
         }
     }
 
@@ -755,9 +771,6 @@ extern "system" fn Java_rust_H_onClick(e: Env, _: Obj, button: Obj) {
     let _ = e.frame(24, || {
         let ctx = e.call(button, c"getContext", c"()Landroid/content/Context;", &[])?;
         let id = e.int(button, c"getId", c"()I", &[])?;
-        if overlay::on_click(e, ctx, button, id) {
-            return Some(());
-        }
         let root = e.call(button, c"getRootView", c"()Landroid/view/View;", &[]);
         let density = e.density(ctx).unwrap_or(2.5);
         match id {
@@ -777,7 +790,11 @@ extern "system" fn Java_rust_H_onClick(e: Env, _: Obj, button: Obj) {
                     if let Some(rv) = root {
                         update_pill_group(e, rv, density, SPEED_BASE, SPEEDS.len(), idx);
                     }
-                    toast(e, ctx, &format!("Default speed: {}", speed_label(SPEEDS[idx])));
+                    toast(
+                        e,
+                        ctx,
+                        &format!("Default speed: {}", speed_label(SPEEDS[idx])),
+                    );
                 }
             }
             id if (INTERVAL_BASE..INTERVAL_BASE + AUTO_SCROLL_SECS.len() as i32).contains(&id) => {

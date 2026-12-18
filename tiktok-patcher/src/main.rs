@@ -8,7 +8,7 @@ use anyhow::{bail, ensure, Context, Result};
 use patches::Plan;
 use std::{env, path::PathBuf};
 
-const DEFAULT: &str = "feed,downloads,login,google,speed,share,settings,spen";
+const DEFAULT: &str = "feed,downloads,login,google,speed,share,settings,spen,ui,live";
 const HELP: &str = "tiktok-patcher inspect INPUT.apk [OPTIONS]
 tiktok-patcher patch INPUT.apk OUTPUT.apk [OPTIONS]
 
@@ -18,7 +18,7 @@ tiktok-patcher patch INPUT.apk OUTPUT.apk [OPTIONS]
   --runtime PATH    Cargo target directory with Android builds (default target)
   --key PATH        Persistent raw P-256 key (created if missing)
 
-Defaults to feed,downloads,login,google,speed,share,settings,spen. Output must be a new file.";
+Defaults to feed,downloads,login,google,speed,share,settings,spen,ui,live. Output must be a new file.";
 
 fn main() -> Result<()> {
     let mut args = env::args().skip(1);
@@ -64,6 +64,7 @@ fn main() -> Result<()> {
         ("downloads", "download"),
         ("share", "share"),
         ("spen", "spen"),
+        ("ui", "ui"),
     ] {
         if plan.has(patch) {
             config.push_str(setting);

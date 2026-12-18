@@ -1,6 +1,6 @@
+mod dock;
 mod hooks;
 mod jni;
-mod overlay;
 mod preferences;
 mod settings;
 mod spen;
@@ -62,15 +62,6 @@ impl SpenAction {
             Self::Off => "Disabled",
         }
     }
-}
-
-pub(crate) fn next_speed(current: f32) -> f32 {
-    for &s in &SPEEDS {
-        if s > current + 0.01 {
-            return s;
-        }
-    }
-    SPEEDS[0]
 }
 
 pub(crate) fn speed_label(speed: f32) -> &'static str {
@@ -140,6 +131,7 @@ struct Config {
     share: bool,
     download: bool,
     spen: bool,
+    ui: bool,
 }
 
 impl Config {
@@ -156,6 +148,7 @@ impl Config {
             share: get("share"),
             download: get("download"),
             spen: get("spen"),
+            ui: get("ui"),
         }
     }
 }

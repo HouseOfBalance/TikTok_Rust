@@ -189,6 +189,80 @@ def sources(root):
         }
     """)
 
+    # UI & Privacy patch stubs
+    java("com.bytedance.tiktok.homepage.mainfragment.BottomTabProtocol", "public boolean enable() { return true; }")
+    java("com.bytedance.tiktok.homepage.mainfragment.TopTabProtocol", "public boolean enable() { return true; }")
+    java(aw + "ecommerce.mall.ShopBottomTabProtocol", "public boolean enable() { return false; }",
+         "extends com.bytedance.tiktok.homepage.mainfragment.BottomTabProtocol")
+    java(aw + "tab.FriendsTabProtocol", "public boolean enable() { return true; }",
+         "extends com.bytedance.tiktok.homepage.mainfragment.BottomTabProtocol")
+    java(aw + "feed.ui.FollowTabProtocol", "public boolean enable() { return true; }",
+         "extends com.bytedance.tiktok.homepage.mainfragment.TopTabProtocol")
+    java(aw + "ecommerce.mall.ECommerceMallService", """
+        public boolean shouldShowMallTab() { return false; }
+        public boolean shouldShowMallTopTab() { return true; }
+        public boolean hitTopTabExpExperiment() { return true; }
+    """)
+    java(aw + "feed.assem.videocomment.VideoCommentAssem", """
+        public static boolean is() { return true; }
+        public void ps(View v, Object a) { v.setHapticFeedbackEnabled(true); }
+    """)
+    java(aw + "experiment.CommentWithStickerExp", "public static boolean LIZIZ() { return true; }")
+    java(aw + "profile.model.User")
+    java("X.ProfileTabFilter", """
+        public static java.util.List LIZIZ(java.util.List list, com.ss.android.ugc.aweme.profile.model.User u) {
+            android.util.Log.d("profile_tab_repost", "profile_tab_public_post");
+            return list;
+        }
+    """)
+    java("com.bytedance.touchpoint.ui.pendant.SpecActWidget", "public void bind(ViewGroup root) {}")
+    java("com.ss.android.ugc.profile.business.ug.ProfileNavbarActivityProtocol", "public boolean LJJLIIIJL() { return true; }")
+    java("com.ss.android.ugc.profile.business.ci.viewer.api.ProfileViewerApiService", """
+        public static final ProfileViewerApiService LIZIZ = new ProfileViewerApiService();
+        public Object reportView(String a, String b, String c) { return a; }
+    """)
+    java("com.ss.android.ugc.profile.platform.base.viewmodel.ProfilePlatformViewModel", """
+        public void wa3(boolean flag) {
+            if (flag) {
+                com.ss.android.ugc.profile.business.ci.viewer.api.ProfileViewerApiService.LIZIZ.reportView("1", "2", "3");
+            } else {
+                android.util.Log.d("fixture", "skip");
+            }
+            android.util.Log.d("fixture", "done");
+        }
+    """)
+    java(aw + "inbox.skylight.InboxSkylightWidgetV2", """
+        public static final java.util.List EMPTY = java.util.Collections.emptyList();
+        public Object pod;
+        public java.util.List Nr() {
+            if (pod != null) {
+                java.util.List r = java.util.Collections.singletonList(pod);
+                if (r != null) return r;
+            }
+            return EMPTY;
+        }
+    """)
+    java("androidx.fragment.app.Fragment")
+    java(aw + "setting.ui.rvmpcompose.group.BaseGroupSettingsVM", """
+        public java.util.List ba3(androidx.fragment.app.Fragment f) { return new java.util.ArrayList(); }
+    """)
+
+    # Live black-screen fix stubs
+    java("com.bytedance.android.livesdk.livesetting.watchlive.player.LiveColdStartCoverSCExp",
+         "public static boolean isEnable() { return true; }")
+    java("com.bytedance.android.livesdk.livesetting.watchlive.player.LiveInnerStreamUseSurfaceControlExp",
+         "public static boolean getEnable() { return true; }")
+    java("com.bytedance.android.livesdk.livesetting.watchlive.firstscreen.LiveSurfaceViewSceneSetting",
+         "public boolean isEnableScene(Object cfg) { return true; }")
+    java("com.bytedance.android.livesdk.livesetting.watchlive.firstscreen.LiveUseSurfaceViewExperiment",
+         "public boolean isEnable() { return true; }")
+    java("X.LiveSurfaceMgr", """
+        public boolean LIZLLL() {
+            android.util.Log.d("live", "[SurfaceManager] shouldUseSurfaceControl, preview:");
+            return true;
+        }
+    """)
+
 
 def build(root, output):
     def run(*args):

@@ -18,7 +18,7 @@ on:
       patches:
         description: "Comma-separated patches or 'all'"
         required: false
-        default: "feed,downloads,login,google,speed,share,settings,spen"
+        default: "feed,downloads,login,google,speed,share,settings,spen,ui,live"
         type: string
       slim:
         description: "Prune unneeded splits/assets, keep TikTok Shop & Checkout, compress .so/DEX with Deflate 9"

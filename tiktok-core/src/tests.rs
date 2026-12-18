@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn config_parses_enabled_flags() {
-    let cfg = Config::parse("feed=1\nshare=1\nspen=1\n");
-    assert!(cfg.feed && cfg.share && cfg.spen && !cfg.download);
+    let cfg = Config::parse("feed=1\nshare=1\nspen=1\nui=1\n");
+    assert!(cfg.feed && cfg.share && cfg.spen && cfg.ui && !cfg.download);
     let empty = Config::parse("");
-    assert!(!empty.feed && !empty.share && !empty.download && !empty.spen);
+    assert!(!empty.feed && !empty.share && !empty.download && !empty.spen && !empty.ui);
 }
 
 #[test]
@@ -71,10 +71,6 @@ fn spen_actions_and_speeds_cycle_cleanly() {
         assert_eq!(SpenAction::from_u8(a.as_u8()), a);
         assert!(!a.label().is_empty());
     }
-    assert_eq!(next_speed(1.0), 1.25);
-    assert_eq!(next_speed(1.25), 1.5);
-    assert_eq!(next_speed(1.5), 2.0);
-    assert_eq!(next_speed(2.0), 1.0);
     assert_eq!(speed_label(1.25), "1.25x");
     assert_eq!(speed_label(1.5), "1.5x");
     assert_eq!(speed_label(2.0), "2.0x");
@@ -217,4 +213,101 @@ fn rewrites_gms_actions_for_revanced() {
         hooks::rewrite_gms_action("android.intent.action.VIEW"),
         None
     );
+}
+
+#[test]
+fn settings_and_profile_tab_filters_drop_only_requested_items() {
+    for hidden in [
+        "my_wallet",
+        "wallet",
+        "analytics",
+        "manage_posts",
+        "commercial_content_library",
+        "setting_ads",
+        "join_amplify",
+        "switch_inbox_mode",
+        "tiktok_plus_benefits",
+    ] {
+        assert!(hooks::hide_settings_key(hidden), "should hide {hidden}");
+    }
+    for kept in [
+        "order_center",
+        "orders",
+        "activity_center",
+        "live",
+        "account",
+        "privacy",
+        "display",
+        "playback",
+        "clear_cache",
+    ] {
+        assert!(!hooks::hide_settings_key(kept), "should keep {kept}");
+    }
+    for hidden in [
+        "profile_tab_repost",
+        "profile_tab_private",
+        "profile_tab_ecommerce_showcase",
+        "profile_tab_ecommerce_store",
+    ] {
+        assert!(hooks::hide_profile_tab(hidden), "should hide {hidden}");
+    }
+    for kept in [
+        "profile_tab_public_post",
+        "profile_tab_favorite",
+        "profile_tab_like",
+    ] {
+        assert!(!hooks::hide_profile_tab(kept), "should keep {kept}");
+    }
+}
+
+#[test]
+fn liquid_glass_droplet_glides_stretches_and_drags_across_tabs() {
+    use crate::dock::{match_stock_tab_slot, slot_for_x, DropletState};
+
+    assert_eq!(match_stock_tab_slot("Trang chủ"), Some(0));
+    assert_eq!(match_stock_tab_slot("Cửa hàng"), Some(1));
+    assert_eq!(match_stock_tab_slot("Hộp thư"), Some(2));
+    assert_eq!(match_stock_tab_slot("Hồ sơ"), Some(3));
+    assert_eq!(match_stock_tab_slot("Shop"), Some(1));
+    assert_eq!(match_stock_tab_slot("Inbox"), Some(2));
+    assert_eq!(match_stock_tab_slot(""), None);
+
+    // 4 equal slots inside 410px dock with 5px padding -> 100px per slot
+    let (pos, idx) = slot_for_x(55.0, 410.0, 5.0);
+    assert_eq!(idx, 0);
+    assert!(pos.abs() < 0.01);
+    let (pos, idx) = slot_for_x(355.0, 410.0, 5.0);
+    assert_eq!(idx, 3);
+    assert!((pos - 3.0).abs() < 0.01);
+
+    // Tap on tab 2 -> glides smoothly with elastic stretch and settles at 2.0
+    let mut d = DropletState::default();
+    d.on_down(255.0, 410.0, 5.0);
+    assert!(d.dragging && d.hovered == 2);
+    assert_eq!(d.on_up(255.0, 410.0, 5.0, true), Some(2));
+    assert!(!d.dragging && d.active == 2);
+    let mut max_sx = 1.0_f32;
+    let mut running = true;
+    for _ in 0..120 {
+        let (sx, sy, more) = d.step(0.016);
+        max_sx = max_sx.max(sx);
+        assert!((0.85..=1.01).contains(&sy));
+        running = more;
+        if !running {
+            break;
+        }
+    }
+    assert!(!running, "droplet should settle cleanly");
+    assert!((d.x - 2.0).abs() < 0.01);
+    assert!(max_sx > 1.08, "droplet should stretch mid-flight: {max_sx}");
+
+    // Press-and-drag from tab 2 -> tab 3, then cancel -> recoils to tab 2
+    d.on_down(255.0, 410.0, 5.0);
+    assert!(d.on_move(355.0, 410.0, 5.0));
+    assert_eq!(d.hovered, 3);
+    let (sx, _, running) = d.step(0.016);
+    assert!(running && sx > 1.05);
+    assert_eq!(d.on_up(355.0, 410.0, 5.0, false), None);
+    assert_eq!(d.active, 2);
+    assert_eq!(d.target, 2.0);
 }

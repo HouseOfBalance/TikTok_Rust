@@ -16,7 +16,6 @@ pub const SPEN_HOLD: &str = "spen_hold";
 pub const AUTO_SCROLL: &str = "auto_scroll";
 pub const AUTO_SCROLL_SEC: &str = "auto_scroll_sec";
 pub const DEFAULT_AUTO_SCROLL_SEC: u32 = 15;
-pub const HUD_PILL: &str = "hud_pill";
 pub const KEYWORDS: &str = "filter_keywords";
 pub const DURATION: &str = "min_max_duration";
 pub const VIEWS: &str = "min_max_views";
@@ -39,7 +38,6 @@ pub struct Runtime {
     spen: AtomicBool,
     auto_scroll: AtomicBool,
     auto_scroll_sec: AtomicU32,
-    hud_pill: AtomicBool,
     spen_1x: AtomicU8,
     spen_2x: AtomicU8,
     spen_hold: AtomicU8,
@@ -102,7 +100,6 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
         spen: AtomicBool::new(true),
         auto_scroll: AtomicBool::new(false),
         auto_scroll_sec: AtomicU32::new(DEFAULT_AUTO_SCROLL_SEC),
-        hud_pill: AtomicBool::new(true),
         spen_1x: AtomicU8::new(SpenAction::Next.as_u8()),
         spen_2x: AtomicU8::new(SpenAction::Prev.as_u8()),
         spen_hold: AtomicU8::new(SpenAction::Profile.as_u8()),
@@ -141,7 +138,6 @@ impl Runtime {
         self.spen.store(self.toggle(e, SPEN, true), Relaxed);
         self.auto_scroll
             .store(self.toggle(e, AUTO_SCROLL, false), Relaxed);
-        self.hud_pill.store(self.toggle(e, HUD_PILL, true), Relaxed);
         let sec = self
             .int_pref(e, AUTO_SCROLL_SEC, DEFAULT_AUTO_SCROLL_SEC as i32)
             .clamp(3, 600) as u32;
@@ -184,10 +180,6 @@ impl Runtime {
 
     pub fn auto_scroll_sec(&self) -> u32 {
         self.auto_scroll_sec.load(Relaxed)
-    }
-
-    pub fn hud_pill(&self) -> bool {
-        self.hud_pill.load(Relaxed)
     }
 
     pub fn spen_1x(&self) -> SpenAction {

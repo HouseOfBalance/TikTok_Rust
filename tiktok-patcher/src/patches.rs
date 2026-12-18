@@ -22,6 +22,38 @@ const PUT:&str="Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/
 const MAIN_ACTIVITY: &str = "Lcom/ss/android/ugc/aweme/main/MainActivity;";
 const BASE_ACTIVITY: &str = "Lcom/bytedance/ies/foundation/activity/BaseActivity;";
 const KEY_EVENT: &str = "Landroid/view/KeyEvent;";
+const LIST: &str = "Ljava/util/List;";
+const USER: &str = "Lcom/ss/android/ugc/aweme/profile/model/User;";
+const FRAGMENT: &str = "Landroidx/fragment/app/Fragment;";
+
+const BOTTOM_TAB: &str = "Lcom/bytedance/tiktok/homepage/mainfragment/BottomTabProtocol;";
+const TOP_TAB: &str = "Lcom/bytedance/tiktok/homepage/mainfragment/TopTabProtocol;";
+const MALL_SVC: &str = "Lcom/ss/android/ugc/aweme/ecommerce/mall/ECommerceMallService;";
+const VIDEO_COMMENT: &str = "Lcom/ss/android/ugc/aweme/feed/assem/videocomment/VideoCommentAssem;";
+const STICKER_EXP: &str = "Lcom/ss/android/ugc/aweme/experiment/CommentWithStickerExp;";
+const STICKER_TRIG: &str =
+    "Lcom/ss/android/ugc/aweme/comment/keyboard/keyboardv2/refactor/TypingStickerRecommendTrigger;";
+const SPEC_ACT: &str = "Lcom/bytedance/touchpoint/ui/pendant/SpecActWidget;";
+const NAV_ACTIVITY: &str = "Lcom/ss/android/ugc/profile/business/ug/ProfileNavbarActivityProtocol;";
+const PROFILE_SHOP: &str =
+    "Lcom/ss/android/ugc/profile/business/commerce/ProfileAdvancedFeatureShopProtocol;";
+const PROFILE_SHOWCASE: &str =
+    "Lcom/ss/android/ugc/profile/business/commerce/ProfileAdvancedFeatureShowcaseProtocol;";
+const PROFILE_VM: &str =
+    "Lcom/ss/android/ugc/profile/platform/base/viewmodel/ProfilePlatformViewModel;";
+const REPORT_VIEW: &str =
+    "Lcom/ss/android/ugc/profile/business/ci/viewer/api/ProfileViewerApiService;->reportView(";
+const SKYLIGHT: &str = "Lcom/ss/android/ugc/aweme/inbox/skylight/InboxSkylightWidgetV2;";
+const SETTINGS_VM: &str =
+    "Lcom/ss/android/ugc/aweme/setting/ui/rvmpcompose/group/BaseGroupSettingsVM;";
+
+const LIVE_COLD_COVER: &str =
+    "Lcom/bytedance/android/livesdk/livesetting/watchlive/player/LiveColdStartCoverSCExp;";
+const LIVE_SC_EXP: &str = "Lcom/bytedance/android/livesdk/livesetting/watchlive/player/LiveInnerStreamUseSurfaceControlExp;";
+const LIVE_SV_SCENE: &str =
+    "Lcom/bytedance/android/livesdk/livesetting/watchlive/firstscreen/LiveSurfaceViewSceneSetting;";
+const LIVE_USE_SV: &str = "Lcom/bytedance/android/livesdk/livesetting/watchlive/firstscreen/LiveUseSurfaceViewExperiment;";
+const LIVE_SM_STR: &str = "[SurfaceManager] shouldUseSurfaceControl, preview:";
 
 const GROUPS: &[(&str, &[&str])] = &[
     ("feed", &["service", "feed1", "feed2", "follow"]),
@@ -35,6 +67,31 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("share", &["sanitize"]),
     ("settings", &["wrap", "init"]),
     ("spen", &["spenAttach", "spenKey"]),
+    (
+        "ui",
+        &[
+            "bottomTabs",
+            "topTabs",
+            "mallTab",
+            "commentLongPress",
+            "commentSticker",
+            "profileTabs",
+            "coins",
+            "ghostProfile",
+            "inboxSkylight",
+            "settingsList",
+        ],
+    ),
+    (
+        "live",
+        &[
+            "liveColdCover",
+            "liveSurfaceControl",
+            "liveSurfaceScene",
+            "liveUseSurfaceView",
+            "liveSurfaceMgr",
+        ],
+    ),
 ];
 
 pub struct Plan {
@@ -88,7 +145,11 @@ impl Plan {
                 .with_context(|| format!("unknown patch '{name}'"))?;
             groups.insert(g);
         }
-        if groups.contains("feed") || groups.contains("downloads") || groups.contains("spen") {
+        if groups.contains("feed")
+            || groups.contains("downloads")
+            || groups.contains("spen")
+            || groups.contains("ui")
+        {
             groups.insert("settings");
         }
         Ok(Self {
@@ -103,7 +164,7 @@ impl Plan {
         self.groups.contains(name)
     }
     pub fn native(&self) -> bool {
-        self.groups.iter().any(|&g| g != "login")
+        self.groups.iter().any(|&g| !matches!(g, "login" | "live"))
     }
     fn hit(&mut self, n: &'static str) {
         *self.hits.entry(n).or_default() += 1;
@@ -193,30 +254,40 @@ impl Plan {
                     self.hit("context");
                 }
             }
-            if self.has("spen") && instance {
-                if m.class == MAIN_ACTIVITY
-                    && m.name == "onResume"
-                    && m.ret == "V"
-                    && m.params.is_empty()
-                {
-                    out.push(one(m, 0, this, "attach(Landroid/app/Activity;)V", false));
+            if (self.has("spen") || self.has("ui"))
+                && instance
+                && m.class == MAIN_ACTIVITY
+                && m.name == "onResume"
+                && m.ret == "V"
+                && m.params.is_empty()
+            {
+                out.push(one(m, 0, this, "attach(Landroid/app/Activity;)V", false));
+                if self.has("spen") {
                     self.hit("spenAttach");
                 }
-                if m.name == "dispatchKeyEvent"
-                    && m.ret == "Z"
-                    && m.params == [KEY_EVENT]
-                    && (m.class == MAIN_ACTIVITY || m.superclass == BASE_ACTIVITY)
-                {
-                    ensure!(this > 0, "no local in dispatchKeyEvent");
-                    out.push(
-                        Edit::insert(m.id, 0, vec![0x0277, 0, this, 0x0a, 0x38, 4, 0x1012, 0x0f])
-                            .method(
-                                1,
-                                hook("key(Landroid/app/Activity;Landroid/view/KeyEvent;)Z"),
-                            ),
-                    );
-                    self.hit("spenKey");
-                }
+            }
+            if self.has("spen")
+                && instance
+                && m.name == "dispatchKeyEvent"
+                && m.ret == "Z"
+                && m.params == [KEY_EVENT]
+                && (m.class == MAIN_ACTIVITY || m.superclass == BASE_ACTIVITY)
+            {
+                ensure!(this > 0, "no local in dispatchKeyEvent");
+                out.push(
+                    Edit::insert(m.id, 0, vec![0x0277, 0, this, 0x0a, 0x38, 4, 0x1012, 0x0f])
+                        .method(
+                            1,
+                            hook("key(Landroid/app/Activity;Landroid/view/KeyEvent;)Z"),
+                        ),
+                );
+                self.hit("spenKey");
+            }
+            if self.has("ui") && self.ui(d, m, &mut out)? {
+                return Ok(());
+            }
+            if self.has("live") && self.live(d, m, &mut out)? {
+                return Ok(());
             }
             if self.has("login") && m.class.ends_with("/MandatoryLoginService;") {
                 let name = match m.name {
@@ -397,6 +468,235 @@ impl Plan {
         out.push(Edit::insert(m.id, 0, code).method(5, hook("getSpeed()F")));
         self.hit("renderSpeed");
         Ok(())
+    }
+
+    fn ui(&mut self, d: &Dex, m: &Method, out: &mut Vec<Edit>) -> Result<bool> {
+        let instance = m.access & 8 == 0;
+        let c = &m.code;
+        if instance
+            && m.superclass == BOTTOM_TAB
+            && m.name == "enable"
+            && m.ret == "Z"
+            && m.params.is_empty()
+        {
+            if m.class.ends_with("/ShopBottomTabProtocol;") {
+                out.push(early(m, 1)?);
+                self.hit("bottomTabs");
+                return Ok(true);
+            }
+            if !m.class.ends_with("/HomeTabProtocol;")
+                && !m.class.ends_with("/NotificationTabProtocol;")
+                && !m.class.ends_with("/ProfileTabProtocol;")
+            {
+                out.push(early(m, 0)?);
+                self.hit("bottomTabs");
+                return Ok(true);
+            }
+        }
+        if instance
+            && m.superclass == TOP_TAB
+            && m.name == "enable"
+            && m.ret == "Z"
+            && m.params.is_empty()
+            && !m.class.ends_with("/ForYouTabProtocol;")
+        {
+            out.push(early(m, 0)?);
+            self.hit("topTabs");
+            return Ok(true);
+        }
+        if instance && m.class == MALL_SVC && m.ret == "Z" && m.params.is_empty() {
+            match m.name {
+                "shouldShowMallTab" => {
+                    out.push(early(m, 1)?);
+                    self.hit("mallTab");
+                    return Ok(true);
+                }
+                "shouldShowMallTopTab" | "hitTopTabExpExperiment" => {
+                    out.push(early(m, 0)?);
+                    self.hit("mallTab");
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        if m.class == VIDEO_COMMENT {
+            if !instance && m.ret == "Z" && m.params.is_empty() {
+                out.push(early(m, 0)?);
+                self.hit("commentLongPress");
+                return Ok(true);
+            }
+            if instance && m.ret == "V" && m.params.len() == 2 && m.params[0] == VIEW {
+                for &pc in &m.offsets {
+                    if matches!(c[pc] as u8, 0x6e..=0x72 | 0x74..=0x78)
+                        && d.method(c[pc + 1])?
+                            == "Landroid/view/View;->setHapticFeedbackEnabled(Z)V"
+                    {
+                        out.push(early(m, 0)?);
+                        self.hit("commentLongPress");
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        if !instance && m.class == STICKER_EXP && m.ret == "Z" && m.params.is_empty() {
+            out.push(early(m, 0)?);
+            self.hit("commentSticker");
+            return Ok(true);
+        }
+        if instance && m.class == STICKER_TRIG && m.ret == "Z" && m.params.len() == 2 {
+            out.push(early(m, 0)?);
+            return Ok(true);
+        }
+        if m.ret == LIST && m.params == [LIST, USER] {
+            let mut flags = 0u8;
+            for &pc in &m.offsets {
+                let op = c[pc] as u8;
+                if matches!(op, 0x1a | 0x1b) {
+                    let id = u32::from(c[pc + 1])
+                        | if op == 0x1b {
+                            u32::from(c[pc + 2]) << 16
+                        } else {
+                            0
+                        };
+                    match d.string(id)? {
+                        "profile_tab_repost" => flags |= 1,
+                        "profile_tab_public_post" => flags |= 2,
+                        _ => {}
+                    }
+                }
+            }
+            if flags == 3 {
+                for &pc in &m.offsets {
+                    if c[pc] as u8 == 0x11 {
+                        out.push(
+                            Edit::replace(m.id, pc, 1, vec![0x177, 0, c[pc] >> 8, c[pc]])
+                                .method(1, hook("profileTabs(Ljava/util/List;)V")),
+                        );
+                        self.hit("profileTabs");
+                    }
+                }
+                return Ok(true);
+            }
+        }
+        if instance
+            && matches!(m.class, PROFILE_SHOP | PROFILE_SHOWCASE)
+            && m.ret == "V"
+            && m.params.is_empty()
+            && matches!(m.name, "LIZJ" | "LJJLL")
+        {
+            out.push(early(m, 0)?);
+            return Ok(true);
+        }
+        if instance
+            && m.class == SPEC_ACT
+            && m.ret == "V"
+            && matches!(
+                m.name,
+                "bind" | "showNormalPendant" | "showOrHidePendant" | "showPetPendant"
+            )
+        {
+            out.push(early(m, 0)?);
+            self.hit("coins");
+            return Ok(true);
+        }
+        if instance && m.class == NAV_ACTIVITY && m.ret == "Z" && m.params.is_empty() {
+            out.push(early(m, 0)?);
+            self.hit("coins");
+            return Ok(true);
+        }
+        if m.class == PROFILE_VM && m.ret == "V" {
+            for (idx, &pc) in m.offsets.iter().enumerate() {
+                if !matches!(c[pc] as u8, 0x6e..=0x72 | 0x74..=0x78)
+                    || !d.method(c[pc + 1])?.starts_with(REPORT_VIEW)
+                {
+                    continue;
+                }
+                let start = if idx > 0 && c[m.offsets[idx - 1]] as u8 == 0x62 {
+                    m.offsets[idx - 1]
+                } else {
+                    pc
+                };
+                let end = m.offsets[idx + 1..]
+                    .iter()
+                    .take(24)
+                    .copied()
+                    .find(|&p| matches!(c[p] as u8, 0x28..=0x2a))
+                    .context("missing reportView terminator branch")?;
+                // Replace the reportView().subscribe() chain with in-place NOPs.
+                out.push(Edit::replace(
+                    m.id,
+                    start,
+                    end - start,
+                    vec![0; end - start],
+                ));
+                self.hit("ghostProfile");
+            }
+        }
+        if instance && m.class == SKYLIGHT && m.ret == LIST && m.params.is_empty() && c.len() >= 3 {
+            let tail = c.len() - 3;
+            let has_singleton = m.offsets.iter().any(|&pc| {
+                matches!(c[pc] as u8, 0x6e..=0x72 | 0x74..=0x78)
+                    && d.method(c[pc + 1]).is_ok_and(|s| {
+                        s == "Ljava/util/Collections;->singletonList(Ljava/lang/Object;)Ljava/util/List;"
+                    })
+            });
+            if has_singleton && c[tail] as u8 == 0x62 && c[c.len() - 1] as u8 == 0x11 {
+                out.push(Edit::replace(m.id, 0, tail, vec![]));
+                self.hit("inboxSkylight");
+                return Ok(true);
+            }
+        }
+        if instance && m.class == SETTINGS_VM && m.ret == LIST && m.params == [FRAGMENT] {
+            for &pc in &m.offsets {
+                if c[pc] as u8 == 0x11 {
+                    out.push(
+                        Edit::replace(m.id, pc, 1, vec![0x177, 0, c[pc] >> 8, c[pc]])
+                            .method(1, hook("settingsList(Ljava/util/List;)V")),
+                    );
+                    self.hit("settingsList");
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn live(&mut self, d: &Dex, m: &Method, out: &mut Vec<Edit>) -> Result<bool> {
+        if m.ret != "Z" {
+            return Ok(false);
+        }
+        let target = match (m.class, m.name) {
+            (LIVE_COLD_COVER, "isEnable") if m.params.is_empty() => Some("liveColdCover"),
+            (LIVE_SC_EXP, "getEnable") if m.params.is_empty() => Some("liveSurfaceControl"),
+            (LIVE_SV_SCENE, "isEnableScene") if m.params.len() == 1 => Some("liveSurfaceScene"),
+            (LIVE_USE_SV, "isEnable") if m.params.is_empty() => Some("liveUseSurfaceView"),
+            _ => None,
+        };
+        if let Some(key) = target {
+            out.push(early(m, 0)?);
+            self.hit(key);
+            return Ok(true);
+        }
+        if m.params.is_empty() {
+            let c = &m.code;
+            for &pc in &m.offsets {
+                let op = c[pc] as u8;
+                if matches!(op, 0x1a | 0x1b) {
+                    let id = u32::from(c[pc + 1])
+                        | if op == 0x1b {
+                            u32::from(c[pc + 2]) << 16
+                        } else {
+                            0
+                        };
+                    if d.string(id)? == LIVE_SM_STR {
+                        out.push(early(m, 0)?);
+                        self.hit("liveSurfaceMgr");
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn settings(&mut self, d: &Dex, m: &Method, out: &mut Vec<Edit>) -> Result<()> {
@@ -665,5 +965,41 @@ mod tests {
         }
         assert!(plan.verify().is_ok());
         assert!(Plan::new("typo").is_err());
+
+        let mut ui = Plan::new("ui").unwrap();
+        assert!(ui.has("settings") && ui.native());
+        assert!(ui.verify().is_err());
+        for name in [
+            "bottomTabs",
+            "topTabs",
+            "mallTab",
+            "commentLongPress",
+            "commentSticker",
+            "profileTabs",
+            "coins",
+            "ghostProfile",
+            "inboxSkylight",
+            "settingsList",
+            "context",
+            "wrap",
+            "init",
+        ] {
+            ui.hit(name);
+        }
+        assert!(ui.verify().is_ok());
+
+        let mut live = Plan::new("live").unwrap();
+        assert!(!live.native());
+        assert!(live.verify().is_err());
+        for name in [
+            "liveColdCover",
+            "liveSurfaceControl",
+            "liveSurfaceScene",
+            "liveUseSurfaceView",
+            "liveSurfaceMgr",
+        ] {
+            live.hit(name);
+        }
+        assert!(live.verify().is_ok());
     }
 }
