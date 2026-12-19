@@ -15,7 +15,12 @@ pub const SPEN_2X: &str = "spen_2x";
 pub const SPEN_HOLD: &str = "spen_hold";
 pub const AUTO_SCROLL: &str = "auto_scroll";
 pub const AUTO_SCROLL_SEC: &str = "auto_scroll_sec";
-pub const DEFAULT_AUTO_SCROLL_SEC: u32 = 15;
+pub const DEFAULT_AUTO_SCROLL_SEC: u32 = 0; // 0 = smart auto-scroll when video finishes
+pub const UI_FULL_VIDEO: &str = "ui_full_video";
+pub const UI_AUTO_HIDE_DOCK: &str = "ui_auto_hide_dock";
+pub const UI_BOTTOM_LIFT: &str = "ui_bottom_lift";
+pub const DEFAULT_BOTTOM_LIFT: u32 = 17;
+pub const UI_GLASS_STYLE: &str = "ui_glass_style";
 pub const KEYWORDS: &str = "filter_keywords";
 pub const DURATION: &str = "min_max_duration";
 pub const VIEWS: &str = "min_max_views";
@@ -41,7 +46,32 @@ pub struct Runtime {
     spen_1x: AtomicU8,
     spen_2x: AtomicU8,
     spen_hold: AtomicU8,
+    full_video: AtomicBool,
+    auto_hide_dock: AtomicBool,
+    bottom_lift: AtomicU32,
+    glass_style: AtomicU8,
     cached: RwLock<Cached>,
+}
+
+struct SharedObj(Obj);
+unsafe impl Send for SharedObj {}
+unsafe impl Sync for SharedObj {}
+
+static SHARED_RUNNABLE: OnceLock<SharedObj> = OnceLock::new();
+
+// Process-lifetime single `rust/H` Runnable instance reused by postDelayed (zero per-frame allocs).
+pub(crate) fn shared_runnable(e: Env) -> Option<Obj> {
+    if let Some(r) = SHARED_RUNNABLE.get() {
+        return Some(r.0);
+    }
+    let local = e.construct(c"rust/H", c"()V", &[])?;
+    let global = e.global(local);
+    e.drop_local(local);
+    let global = global?;
+    if let Err(dup) = SHARED_RUNNABLE.set(SharedObj(global)) {
+        e.drop_global(dup.0);
+    }
+    Some(SHARED_RUNNABLE.get()?.0)
 }
 
 // Only process-lifetime global references to the application and its thread-safe
@@ -103,6 +133,10 @@ pub fn setup(e: Env, context: Obj) -> Option<()> {
         spen_1x: AtomicU8::new(SpenAction::Next.as_u8()),
         spen_2x: AtomicU8::new(SpenAction::Prev.as_u8()),
         spen_hold: AtomicU8::new(SpenAction::Profile.as_u8()),
+        full_video: AtomicBool::new(true),
+        auto_hide_dock: AtomicBool::new(false),
+        bottom_lift: AtomicU32::new(DEFAULT_BOTTOM_LIFT),
+        glass_style: AtomicU8::new(0),
         cached: RwLock::new(Cached {
             filters: Filters {
                 ads: true,
@@ -140,7 +174,7 @@ impl Runtime {
             .store(self.toggle(e, AUTO_SCROLL, false), Relaxed);
         let sec = self
             .int_pref(e, AUTO_SCROLL_SEC, DEFAULT_AUTO_SCROLL_SEC as i32)
-            .clamp(3, 600) as u32;
+            .clamp(0, 600) as u32;
         self.auto_scroll_sec.store(sec, Relaxed);
         self.spen_1x.store(
             self.int_pref(e, SPEN_1X, i32::from(SpenAction::Next.as_u8())) as u8,
@@ -154,6 +188,16 @@ impl Runtime {
             self.int_pref(e, SPEN_HOLD, i32::from(SpenAction::Profile.as_u8())) as u8,
             Relaxed,
         );
+        self.full_video
+            .store(self.toggle(e, UI_FULL_VIDEO, true), Relaxed);
+        self.auto_hide_dock
+            .store(self.toggle(e, UI_AUTO_HIDE_DOCK, false), Relaxed);
+        let lift = self
+            .int_pref(e, UI_BOTTOM_LIFT, DEFAULT_BOTTOM_LIFT as i32)
+            .clamp(0, 40) as u32;
+        self.bottom_lift.store(lift, Relaxed);
+        let style = self.int_pref(e, UI_GLASS_STYLE, 0).clamp(0, 2) as u8;
+        self.glass_style.store(style, Relaxed);
         let filters = self.read_filters(e);
         let path = self.read_path(e);
         if let Ok(mut cached) = self.cached.write() {
@@ -192,6 +236,22 @@ impl Runtime {
 
     pub fn spen_hold(&self) -> SpenAction {
         SpenAction::from_u8(self.spen_hold.load(Relaxed))
+    }
+
+    pub fn full_video(&self) -> bool {
+        self.full_video.load(Relaxed)
+    }
+
+    pub fn auto_hide_dock(&self) -> bool {
+        self.auto_hide_dock.load(Relaxed)
+    }
+
+    pub fn bottom_lift(&self) -> u32 {
+        self.bottom_lift.load(Relaxed)
+    }
+
+    pub fn glass_style(&self) -> u8 {
+        self.glass_style.load(Relaxed)
     }
 
     pub fn cached_filters(&self) -> Filters {
@@ -250,11 +310,29 @@ impl Runtime {
     }
 
     pub fn set_auto_scroll_sec(&self, e: Env, secs: u32) -> Option<()> {
-        let clamped = secs.clamp(3, 600);
+        let clamped = if secs == 0 { 0 } else { secs.clamp(3, 600) };
         let editor = self.edit(e)?;
         editor.int(AUTO_SCROLL_SEC, clamped as i32)?;
         editor.apply()?;
         self.auto_scroll_sec.store(clamped, Relaxed);
+        Some(())
+    }
+
+    pub fn set_bottom_lift(&self, e: Env, lift_dp: u32) -> Option<()> {
+        let clamped = lift_dp.clamp(0, 40);
+        let editor = self.edit(e)?;
+        editor.int(UI_BOTTOM_LIFT, clamped as i32)?;
+        editor.apply()?;
+        self.bottom_lift.store(clamped, Relaxed);
+        Some(())
+    }
+
+    pub fn set_glass_style(&self, e: Env, style: u8) -> Option<()> {
+        let clamped = style.min(2);
+        let editor = self.edit(e)?;
+        editor.int(UI_GLASS_STYLE, i32::from(clamped))?;
+        editor.apply()?;
+        self.glass_style.store(clamped, Relaxed);
         Some(())
     }
 

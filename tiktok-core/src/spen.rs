@@ -261,14 +261,13 @@ fn uptime(e: Env) -> Option<i64> {
 }
 
 fn schedule(e: Env, view: Obj, delay_ms: i64) -> Option<()> {
-    let runnable = e.construct(c"rust/H", c"()V", &[])?;
+    let runnable = shared_runnable(e)?;
     let ok = e.bool(
         view,
         c"postDelayed",
         c"(Ljava/lang/Runnable;J)Z",
         &[obj(runnable), long(delay_ms)],
     )?;
-    e.drop_local(runnable);
     ok.then_some(())
 }
 
@@ -410,11 +409,10 @@ fn perform_action(e: Env, view: Obj, action: SpenAction) {
 
 fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
     let enabled = RUNTIME.get().is_some_and(Runtime::auto_scroll);
-    let interval_ms = RUNTIME
+    let secs = RUNTIME
         .get()
-        .map_or(i64::from(DEFAULT_AUTO_SCROLL_SEC) * 1000, |r| {
-            i64::from(r.auto_scroll_sec()) * 1000
-        });
+        .map_or(DEFAULT_AUTO_SCROLL_SEC, Runtime::auto_scroll_sec);
+    let interval_ms = i64::from(secs) * 1000;
     let Some(now) = uptime(e) else {
         return;
     };
@@ -434,7 +432,8 @@ fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
                 }
             }
         }
-        if enabled {
+        // secs == 0 means event-driven smart Auto-Scroll on video end (no background timer).
+        if enabled && interval_ms > 0 {
             state.auto_due_ms = now + interval_ms;
             state.auto_view
         } else {
@@ -445,6 +444,38 @@ fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
     if let Some(v) = scheduled_view {
         let _ = schedule(e, v, interval_ms);
     }
+}
+
+#[no_mangle]
+extern "system" fn Java_rust_H_videoEnded(e: Env, _: Obj) {
+    if !RUNTIME
+        .get()
+        .is_some_and(|r| r.auto_scroll() && r.auto_scroll_sec() == 0)
+    {
+        return;
+    }
+    let _ = e.frame(12, || {
+        let (view, activity) = {
+            let Ok(state) = STATE.lock() else {
+                return Some(());
+            };
+            if state.swipe.is_some() {
+                return Some(());
+            }
+            (state.auto_view?, state.auto_activity)
+        };
+        let attached = e
+            .bool(view, c"isAttachedToWindow", c"()Z", &[])
+            .unwrap_or(false);
+        let focused = e
+            .bool(view, c"hasWindowFocus", c"()Z", &[])
+            .unwrap_or(false);
+        let editing = activity.is_some_and(|act| is_editing_text(e, act));
+        if attached && focused && !editing {
+            start_swipe(e, view, SpenAction::Next);
+        }
+        Some(())
+    });
 }
 
 struct CachedClass(Obj);
@@ -674,18 +705,17 @@ extern "system" fn Java_rust_H_run(e: Env, _: Obj) {
             e.drop_global(view);
         }
 
-        // 4. Advance Auto-Scroll timer if enabled and MainActivity is active.
+        // 4. Advance fixed-interval Auto-Scroll timer if enabled and MainActivity is active.
         let auto_due = {
             let Ok(mut state) = STATE.lock() else {
                 return Some(());
             };
-            let active = RUNTIME.get().is_some_and(Runtime::auto_scroll);
-            if active && state.auto_due_ms > 0 && now >= state.auto_due_ms {
-                let interval_ms = RUNTIME
-                    .get()
-                    .map_or(i64::from(DEFAULT_AUTO_SCROLL_SEC) * 1000, |r| {
-                        i64::from(r.auto_scroll_sec()) * 1000
-                    });
+            let secs = RUNTIME
+                .get()
+                .filter(|r| r.auto_scroll())
+                .map_or(0, Runtime::auto_scroll_sec);
+            if secs > 0 && state.auto_due_ms > 0 && now >= state.auto_due_ms {
+                let interval_ms = i64::from(secs) * 1000;
                 state.auto_due_ms = now + interval_ms;
                 Some((state.auto_view, state.auto_activity, interval_ms))
             } else {

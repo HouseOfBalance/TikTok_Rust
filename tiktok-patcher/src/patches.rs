@@ -21,6 +21,7 @@ const PUT:&str="Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/
 
 const MAIN_ACTIVITY: &str = "Lcom/ss/android/ugc/aweme/main/MainActivity;";
 const BASE_ACTIVITY: &str = "Lcom/bytedance/ies/foundation/activity/BaseActivity;";
+const VIDEO_CELL: &str = "Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewCell;";
 const KEY_EVENT: &str = "Landroid/view/KeyEvent;";
 const LIST: &str = "Ljava/util/List;";
 const USER: &str = "Lcom/ss/android/ugc/aweme/profile/model/User;";
@@ -39,6 +40,8 @@ const PROFILE_SHOP: &str =
     "Lcom/ss/android/ugc/profile/business/commerce/ProfileAdvancedFeatureShopProtocol;";
 const PROFILE_SHOWCASE: &str =
     "Lcom/ss/android/ugc/profile/business/commerce/ProfileAdvancedFeatureShowcaseProtocol;";
+const CREATOR_CELL: &str =
+    "Lcom/ss/android/ugc/profile/business/user/creator/product/ContentCellCreatorToolProtocol;";
 const AWEME_PAGER: &str =
     "Lcom/ss/android/ugc/profile/platform/business/tabs/container/AwemePagerAssem;";
 const MINE_PAGER: &str =
@@ -76,7 +79,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("speed", &["speed", "renderSpeed", "speedAvailable"]),
     ("share", &["sanitize"]),
     ("settings", &["wrap", "init"]),
-    ("spen", &["spenAttach", "spenKey"]),
+    ("spen", &["spenAttach", "spenKey", "videoEnded"]),
     (
         "ui",
         &[
@@ -293,6 +296,16 @@ impl Plan {
                         ),
                 );
                 self.hit("spenKey");
+            }
+            if self.has("spen")
+                && instance
+                && m.class == VIDEO_CELL
+                && m.name == "onPlayCompletedFirstTime"
+                && m.ret == "V"
+                && m.params == [STRING]
+            {
+                out.push(Edit::insert(m.id, 0, vec![0x71, 0, 0]).method(1, hook("videoEnded()V")));
+                self.hit("videoEnded");
             }
             if self.has("ui") && self.ui(d, m, &mut out)? {
                 return Ok(());
@@ -611,6 +624,10 @@ impl Plan {
             && m.params.is_empty()
             && matches!(m.name, "LIZJ" | "LJJLL")
         {
+            out.push(early(m, 0)?);
+            return Ok(true);
+        }
+        if instance && m.class == CREATOR_CELL && m.ret == "V" && m.name == "LJZI" {
             out.push(early(m, 0)?);
             return Ok(true);
         }
@@ -1082,5 +1099,20 @@ mod tests {
             live.hit(name);
         }
         assert!(live.verify().is_ok());
+
+        let mut spen = Plan::new("spen").unwrap();
+        assert!(spen.has("settings") && spen.native());
+        assert!(spen.verify().is_err());
+        for name in [
+            "spenAttach",
+            "spenKey",
+            "videoEnded",
+            "context",
+            "wrap",
+            "init",
+        ] {
+            spen.hit(name);
+        }
+        assert!(spen.verify().is_ok());
     }
 }

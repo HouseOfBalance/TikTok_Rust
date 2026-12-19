@@ -99,6 +99,10 @@ impl Env {
         !object.is_null() && jni!(self, IsInstanceOf, object, class)
     }
 
+    pub fn same_object(self, a: Obj, b: Obj) -> bool {
+        jni!(self, IsSameObject, a, b)
+    }
+
     pub fn class_of(self, object: Obj) -> Option<Obj> {
         if object.is_null() {
             return None;

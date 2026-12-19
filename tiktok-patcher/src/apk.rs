@@ -257,8 +257,13 @@ fn payload(
         n += 1;
     }
     ensure!(n > 0, "no supported ARM ABI in this APK");
-    // Keep DEX uncompressed and 4-byte aligned so ART can mmap it directly.
-    w.start_file(dex_name(count + 1), stored(4))?;
+    // Compress DEX in slim mode to cut ~220 MB from APK size; keep uncompressed in standard mode.
+    let dex_opts = if layout.slim {
+        layout.deflate()
+    } else {
+        stored(4)
+    };
+    w.start_file(dex_name(count + 1), dex_opts)?;
     w.write_all(&shim::build())?;
     w.start_file(CONFIG, stored(4))?;
     w.write_all(config.as_bytes())?;
@@ -334,8 +339,13 @@ fn transform(
             .with_context(|| format!("linking {name}"))?;
         println!("{name}: {} edits", edits.len());
         if let Some(w) = &mut writer {
-            // Keep DEX uncompressed and 4-byte aligned so ART can mmap it directly.
-            w.start_file(&name, stored(4))?;
+            // Compress DEX with Deflate 9 in slim mode (~220 MB smaller APK); ART compiles to .odex/.vdex on install.
+            let dex_opts = if layout.slim {
+                layout.deflate()
+            } else {
+                stored(4)
+            };
+            w.start_file(&name, dex_opts)?;
             if edits.is_empty() {
                 w.write_all(&buf)?;
             } else {

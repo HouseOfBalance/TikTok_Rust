@@ -134,6 +134,9 @@ def sources(root):
     java(aw + "feed.panel.ClearModePanelComponent", """
         public void onClearModeEvent(ClearEvent ev) { System.out.println(ev.enabled); }
     """)
+    java(aw + "feed.adapter.VideoViewCell", """
+        public void onPlayCompletedFirstTime(String id) {}
+    """)
     java(aw + "feed.controller.PlayerController",
          "public void applyRate(float speed) { System.out.println(speed); }")
     java(aw + "feed.controller.I18nPlayerController", base="extends PlayerController")

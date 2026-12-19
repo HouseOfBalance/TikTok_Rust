@@ -9,7 +9,9 @@ mod spen;
 mod tests;
 
 pub(crate) const SPEEDS: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
-pub(crate) const AUTO_SCROLL_SECS: [u32; 4] = [10, 15, 25, 40];
+pub(crate) const AUTO_SCROLL_SECS: [u32; 5] = [0, 10, 15, 25, 40];
+pub(crate) const BOTTOM_LIFTS: [u32; 3] = [10, 17, 24];
+pub(crate) const GLASS_STYLES: [&str; 3] = ["Crystal", "Balanced", "Frosted"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpenAction {

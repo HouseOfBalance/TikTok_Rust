@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 use crate::{
-    jni::*, parse_range, preferences::*, speed_label, valid_path, AUTO_SCROLL_SECS, SPEEDS,
+    jni::*, parse_range, preferences::*, speed_label, valid_path, AUTO_SCROLL_SECS, BOTTOM_LIFTS,
+    GLASS_STYLES, SPEEDS,
 };
 use std::ptr::null_mut;
 
@@ -23,6 +24,8 @@ const SPEN_2X_BTN: i32 = 0x009f31;
 const SPEN_HOLD_BTN: i32 = 0x009f32;
 const TOGGLE_BASE: i32 = 0x009f40;
 const INPUT_BASE: i32 = 0x009f60;
+const LIFT_BASE: i32 = 0x009f70;
+const GLASS_BASE: i32 = 0x009f80;
 
 const TITLE: &str = "TikTok Rust";
 const ACTIVITY: &CStr = c"com/bytedance/ies/ugc/aweme/commercialize/compliance/personalization/AdPersonalizationActivity";
@@ -39,6 +42,12 @@ const TOGGLES: &[(&str, &str, bool)] = &[
     (SPEN, "Enable S Pen controls", true),
     (WATERMARK, "Remove download watermark", true),
     (SHARE, "Clean query params on shared links", true),
+    (UI_FULL_VIDEO, "Full-screen portrait video", true),
+    (
+        UI_AUTO_HIDE_DOCK,
+        "Auto-hide dock after selecting tab",
+        false,
+    ),
 ];
 
 #[derive(Clone, Copy)]
@@ -576,7 +585,7 @@ fn init(e: Env, activity: Obj) -> Option<()> {
         e,
         activity,
         playback,
-        "Auto-Scroll interval",
+        "Auto-Scroll mode (End = when video finishes)",
         13.0,
         FG_MUTED,
         false,
@@ -585,16 +594,65 @@ fn init(e: Env, activity: Obj) -> Option<()> {
     let sec_idx = AUTO_SCROLL_SECS
         .iter()
         .position(|&s| s == cur_sec)
-        .unwrap_or(1);
+        .unwrap_or(0);
     add_pill_row(
         e,
         activity,
         playback,
         density,
         INTERVAL_BASE,
-        &["10s", "15s", "25s", "40s"],
+        &["End", "10s", "15s", "25s", "40s"],
         sec_idx,
     )?;
+
+    // 1b. Liquid Glass UI Card
+    if r.config.ui {
+        let ui_card = card(e, activity, form, density, "LIQUID GLASS UI")?;
+        add_switch(e, activity, ui_card, density, r, 9)?;
+        add_switch(e, activity, ui_card, density, r, 10)?;
+        styled_label(
+            e,
+            activity,
+            ui_card,
+            "Bottom UI lift (when dock is hidden)",
+            13.0,
+            FG_MUTED,
+            false,
+        )?;
+        let cur_lift = r.bottom_lift();
+        let lift_idx = BOTTOM_LIFTS
+            .iter()
+            .position(|&v| v == cur_lift)
+            .unwrap_or(1);
+        add_pill_row(
+            e,
+            activity,
+            ui_card,
+            density,
+            LIFT_BASE,
+            &["10dp", "17dp", "24dp"],
+            lift_idx,
+        )?;
+        styled_label(
+            e,
+            activity,
+            ui_card,
+            "Dock glass opacity",
+            13.0,
+            FG_MUTED,
+            false,
+        )?;
+        let style_idx = usize::from(r.glass_style()).min(GLASS_STYLES.len() - 1);
+        add_pill_row(
+            e,
+            activity,
+            ui_card,
+            density,
+            GLASS_BASE,
+            &GLASS_STYLES,
+            style_idx,
+        )?;
+    }
 
     // 2. Feed Filter Card
     if r.config.feed {
@@ -812,7 +870,32 @@ extern "system" fn Java_rust_H_onClick(e: Env, _: Obj, button: Obj) {
                             idx,
                         );
                     }
-                    toast(e, ctx, &format!("Auto-Scroll: {secs}s"));
+                    if secs == 0 {
+                        toast(e, ctx, "Auto-Scroll: On video end");
+                    } else {
+                        toast(e, ctx, &format!("Auto-Scroll: {secs}s"));
+                    }
+                }
+            }
+            id if (LIFT_BASE..LIFT_BASE + BOTTOM_LIFTS.len() as i32).contains(&id) => {
+                let idx = (id - LIFT_BASE) as usize;
+                let lift = BOTTOM_LIFTS[idx];
+                if let Some(r) = RUNTIME.get() {
+                    r.set_bottom_lift(e, lift);
+                    if let Some(rv) = root {
+                        update_pill_group(e, rv, density, LIFT_BASE, BOTTOM_LIFTS.len(), idx);
+                    }
+                    toast(e, ctx, &format!("Bottom UI lift: {lift}dp"));
+                }
+            }
+            id if (GLASS_BASE..GLASS_BASE + GLASS_STYLES.len() as i32).contains(&id) => {
+                let idx = (id - GLASS_BASE) as usize;
+                if let Some(r) = RUNTIME.get() {
+                    r.set_glass_style(e, idx as u8);
+                    if let Some(rv) = root {
+                        update_pill_group(e, rv, density, GLASS_BASE, GLASS_STYLES.len(), idx);
+                    }
+                    toast(e, ctx, &format!("Dock glass: {}", GLASS_STYLES[idx]));
                 }
             }
             SPEN_1X_BTN | SPEN_2X_BTN | SPEN_HOLD_BTN => {

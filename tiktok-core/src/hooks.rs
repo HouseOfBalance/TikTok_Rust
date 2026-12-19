@@ -122,6 +122,61 @@ pub(crate) fn expand_portrait_video(w: i32, h: i32, pw: i32, ph: i32) -> Option<
     }
 }
 
+// Process-lifetime JNI cache for hot-path full-screen video sizing (avoids repeated FindClass/GetMethodID).
+struct AdaptIds {
+    view_cls: Obj,
+    flp_cls: Option<Obj>,
+    rlp_cls: Option<Obj>,
+    get_parent: Option<MethodId>,
+    get_width: Option<MethodId>,
+    get_height: Option<MethodId>,
+    get_lp: Option<MethodId>,
+    rlp_add_rule: Option<MethodId>,
+}
+unsafe impl Send for AdaptIds {}
+unsafe impl Sync for AdaptIds {}
+
+static ADAPT_IDS: OnceLock<AdaptIds> = OnceLock::new();
+
+fn adapt_ids(e: Env) -> Option<&'static AdaptIds> {
+    if let Some(ids) = ADAPT_IDS.get() {
+        return Some(ids);
+    }
+    let global_cls = |name: &CStr| -> Option<Obj> {
+        let local = e.class(name)?;
+        let global = e.global(local);
+        e.drop_local(local);
+        global
+    };
+    let view_cls = global_cls(c"android/view/View")?;
+    let flp_cls = global_cls(c"android/widget/FrameLayout$LayoutParams");
+    let rlp_cls = global_cls(c"android/widget/RelativeLayout$LayoutParams");
+    let resolved = AdaptIds {
+        view_cls,
+        flp_cls,
+        rlp_cls,
+        get_parent: e.method_id(view_cls, c"getParent", c"()Landroid/view/ViewParent;"),
+        get_width: e.method_id(view_cls, c"getWidth", c"()I"),
+        get_height: e.method_id(view_cls, c"getHeight", c"()I"),
+        get_lp: e.method_id(
+            view_cls,
+            c"getLayoutParams",
+            c"()Landroid/view/ViewGroup$LayoutParams;",
+        ),
+        rlp_add_rule: rlp_cls.and_then(|c| e.method_id(c, c"addRule", c"(I)V")),
+    };
+    if let Err(dup) = ADAPT_IDS.set(resolved) {
+        e.drop_global(dup.view_cls);
+        if let Some(c) = dup.flp_cls {
+            e.drop_global(c);
+        }
+        if let Some(c) = dup.rlp_cls {
+            e.drop_global(c);
+        }
+    }
+    ADAPT_IDS.get()
+}
+
 #[no_mangle]
 extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, view: Obj, result: Obj) {
     if result.is_null() || view.is_null() || RUNTIME.get().is_some_and(|r| !r.config.ui) {
@@ -130,18 +185,25 @@ extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, view: Obj, result: Obj
     let _ = e.frame(16, || {
         // Keep newly bound VideoViewCell overlays aligned with current collapsed/expanded dock state.
         crate::dock::sync_cell_shift(e, view);
+        if RUNTIME.get().is_some_and(|r| !r.full_video()) {
+            return Some(());
+        }
 
+        let ids = adapt_ids(e)?;
         let w = e.int_field(result, c"width")?;
         let h = e.int_field(result, c"height")?;
         let mut pw = 0;
         let mut ph = 0;
-        if let Some(parent) = e.call(view, c"getParent", c"()Landroid/view/ViewParent;", &[]) {
-            if let Some(v_cls) = e.class(c"android/view/View") {
-                if e.instance_of(parent, v_cls) {
-                    pw = e.int(parent, c"getWidth", c"()I", &[]).unwrap_or(0);
-                    ph = e.int(parent, c"getHeight", c"()I", &[]).unwrap_or(0);
-                }
-                e.drop_local(v_cls);
+        if let Some(parent) = ids.get_parent.and_then(|m| e.call_obj_id(view, m, &[])) {
+            if e.instance_of(parent, ids.view_cls) {
+                pw = ids
+                    .get_width
+                    .and_then(|m| e.call_int_id(parent, m, &[]))
+                    .unwrap_or(0);
+                ph = ids
+                    .get_height
+                    .and_then(|m| e.call_int_id(parent, m, &[]))
+                    .unwrap_or(0);
             }
             e.drop_local(parent);
         }
@@ -183,23 +245,14 @@ extern "system" fn Java_rust_H_adaptVideo(e: Env, _: Obj, view: Obj, result: Obj
         }
         // Keep over-wide center-cropped video/cover views symmetrically centered inside their parent.
         if final_w > pw && pw > 0 {
-            if let Some(lp) = e.call(
-                view,
-                c"getLayoutParams",
-                c"()Landroid/view/ViewGroup$LayoutParams;",
-                &[],
-            ) {
-                if let Some(flp_cls) = e.class(c"android/widget/FrameLayout$LayoutParams") {
-                    if e.instance_of(lp, flp_cls) {
-                        e.set_int_field(lp, c"gravity", 17);
-                    }
-                    e.drop_local(flp_cls);
+            if let Some(lp) = ids.get_lp.and_then(|m| e.call_obj_id(view, m, &[])) {
+                if ids.flp_cls.is_some_and(|c| e.instance_of(lp, c)) {
+                    e.set_int_field(lp, c"gravity", 17);
                 }
-                if let Some(rlp_cls) = e.class(c"android/widget/RelativeLayout$LayoutParams") {
-                    if e.instance_of(lp, rlp_cls) {
-                        e.void(lp, c"addRule", c"(I)V", &[int(13)]);
+                if let (Some(c), Some(add_rule)) = (ids.rlp_cls, ids.rlp_add_rule) {
+                    if e.instance_of(lp, c) {
+                        let _ = e.call_void_id(lp, add_rule, &[int(13)]);
                     }
-                    e.drop_local(rlp_cls);
                 }
                 e.drop_local(lp);
             }

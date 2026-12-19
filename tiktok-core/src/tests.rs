@@ -302,13 +302,16 @@ fn dock_aligns_cleanly_inside_stock_bottom_bar() {
         "dock bottom {bottom3} must stay above 3-button nav"
     );
 
-    // Collapsed dock lowers feed UI while preserving ~17dp lift above bottom; expanded returns to 0
-    let shift_closed = compute_feed_shift(0.0, 176, 3.6);
+    // Collapsed dock lowers feed UI while preserving configurable lift_dp above bottom; expanded returns to 0
+    let shift_low = compute_feed_shift(0.0, 176, 10, 3.6);
+    let shift_closed = compute_feed_shift(0.0, 176, 17, 3.6);
+    let shift_high = compute_feed_shift(0.0, 176, 24, 3.6);
     assert!(
         (105.0..=125.0).contains(&shift_closed),
         "closed shift {shift_closed} should leave ~17dp lift above bottom"
     );
-    assert!(compute_feed_shift(1.0, 176, 3.6).abs() < 0.01);
+    assert!(shift_low > shift_closed && shift_closed > shift_high);
+    assert!(compute_feed_shift(1.0, 176, 17, 3.6).abs() < 0.01);
 
     // Shifted-left layout leaves a clean gap before the bottom-right corner toggle button
     for (sw, density) in [(1440, 3.6_f32), (1080, 3.0_f32)] {
@@ -414,4 +417,25 @@ fn liquid_glass_droplet_glides_stretches_and_drags_across_tabs() {
     assert_eq!(d.on_up(355.0, 410.0, 5.0, false), None);
     assert_eq!(d.active, 2);
     assert_eq!(d.target, 2.0);
+}
+
+#[test]
+fn profile_clutter_matchers_hide_studio_and_expired_story_only() {
+    use crate::dock::{is_expired_story_banner, is_profile_clutter_pill};
+
+    assert!(is_profile_clutter_pill("TikTok Studio"));
+    assert!(is_profile_clutter_pill("Creator tools"));
+    assert!(is_profile_clutter_pill("Công cụ cho nhà sáng tạo"));
+    assert!(!is_profile_clutter_pill("Đơn hàng của bạn"));
+    assert!(!is_profile_clutter_pill("Your orders"));
+    assert!(!is_profile_clutter_pill("TikTok Studio Đơn hàng của bạn"));
+
+    assert!(is_expired_story_banner(
+        "Xem Nhật ký đã hết hạn trong mục “Video riêng tư của bạn”"
+    ));
+    assert!(is_expired_story_banner(
+        "View expired Stories in your Private videos"
+    ));
+    assert!(!is_expired_story_banner("Nhật ký đi biển cùng bạn bè"));
+    assert!(!is_expired_story_banner(""));
 }

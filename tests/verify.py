@@ -80,8 +80,8 @@ def verify(root, source):
         first = body.split(f"BaseListFragmentPanel.{name}:", 1)[1].splitlines()[1]
         assert "invoke-virtual/range" in first and getter in first, first
     assert body.count("PlayerController;.applyRate:(F)V") == 2
-    for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key", "hasGms",
-                   "getSpeed", "speed", "watermark", "path", "redirect", "context",
+    for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key", "videoEnded",
+                   "hasGms", "getSpeed", "speed", "watermark", "path", "redirect", "context",
                    "settingsList", "profileTabs", "adaptVideo"):
         assert f"Lrust/H;.{method}:" in body, method
     assert "loadLibrary" in dump("classes2.dex")
@@ -107,8 +107,8 @@ def verify(root, source):
             assert "DebugProbesKt.bin" not in apk.namelist()
             assert "assets/model/ttfacemodel/tt_face_v11.1.model" not in apk.namelist()
             assert apk.getinfo("assets/clip.mp4").compress_type == ZIP_STORED
-            assert apk.getinfo("classes.dex").compress_type == ZIP_STORED
-            assert apk.getinfo("classes2.dex").compress_type == ZIP_STORED
+            assert apk.getinfo("classes.dex").compress_type == ZIP_DEFLATED
+            assert apk.getinfo("classes2.dex").compress_type == ZIP_DEFLATED
             libs = {s for s in apk.namelist() if s.startswith("lib/")}
             assert libs == {f"lib/{abi}/libsample.so", f"lib/{abi}/libtiktok_core.so"}
             for name in libs | {"resources.arsc"}:
