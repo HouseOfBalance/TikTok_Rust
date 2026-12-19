@@ -112,7 +112,7 @@ fn set_bg(e: Env, v: Obj, fill: i32, stroke: i32, radius: f32, stroke_w: i32) {
     e.drop_local(bg);
 }
 
-fn toast(e: Env, ctx: Obj, msg: &str) {
+pub(crate) fn toast(e: Env, ctx: Obj, msg: &str) {
     let Some(text) = e.string(msg) else {
         return;
     };

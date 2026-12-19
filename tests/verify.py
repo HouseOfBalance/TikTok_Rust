@@ -12,7 +12,13 @@ from fixture import build
 
 EXE = ".exe" if os.name == "nt" else ""
 CLI = Path("target/release") / ("tiktok-patcher" + EXE)
-TOOLS = Path(os.environ["ANDROID_HOME"]) / "build-tools/34.0.0"
+SDK = Path(os.environ["ANDROID_HOME"])
+TOOLS = SDK / "build-tools/34.0.0"
+if not TOOLS.is_dir():
+    TOOLS = sorted(
+        (SDK / "build-tools").iterdir(),
+        key=lambda p: tuple(int(x) for x in p.name.split(".") if x.isdigit()),
+    )[-1]
 JAVA = Path(os.environ["JAVA_HOME"]) / "bin" / ("java" + EXE)
 
 
@@ -81,8 +87,8 @@ def verify(root, source):
         assert "invoke-virtual/range" in first and getter in first, first
     assert body.count("PlayerController;.applyRate:(F)V") == 2
     for method in ("sanitize", "feed", "follow", "wrap", "init", "attach", "key", "videoEnded",
-                   "hasGms", "getSpeed", "speed", "watermark", "path", "redirect", "context",
-                   "settingsList", "profileTabs", "adaptVideo"):
+                   "commentShow", "commentHide", "hasGms", "getSpeed", "speed", "watermark",
+                   "path", "redirect", "context", "settingsList", "profileTabs", "adaptVideo"):
         assert f"Lrust/H;.{method}:" in body, method
     assert "loadLibrary" in dump("classes2.dex")
     assert "onTouch" in dump("classes2.dex")

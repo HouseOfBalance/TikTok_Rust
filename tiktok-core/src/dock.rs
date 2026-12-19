@@ -550,6 +550,7 @@ struct DockState {
     light_mode: bool,
     glass_style: u8,
     bottom_lift: u32,
+    clear_mode: bool,
     animating: bool,
     last_tick_ms: i64,
     next_sync_ms: i64,
@@ -582,6 +583,7 @@ static DOCK: Mutex<DockState> = Mutex::new(DockState {
     light_mode: false,
     glass_style: 0,
     bottom_lift: DEFAULT_BOTTOM_LIFT,
+    clear_mode: false,
     animating: false,
     last_tick_ms: 0,
     next_sync_ms: 0,
@@ -597,6 +599,17 @@ static DOCK: Mutex<DockState> = Mutex::new(DockState {
 
 fn ui_enabled() -> bool {
     RUNTIME.get().is_none_or(|r| r.config.ui)
+}
+
+pub(crate) fn is_on_home_feed() -> bool {
+    if !ui_enabled() {
+        return true;
+    }
+    DOCK.lock()
+        .map(|s| {
+            s.decor.is_none() || (s.stock_visible && s.droplet.active == 0 && !s.droplet.dragging)
+        })
+        .unwrap_or(true)
 }
 
 fn drop_refs(e: Env, s: &mut DockState) {
@@ -972,11 +985,76 @@ fn apply_feed_shift_tree(e: Env, ids: &ViewIds, decor: Obj, res: ResIds, shift_y
     e.drop_local(pager_wrap);
 }
 
+fn apply_clear_mode_tree(e: Env, ids: &ViewIds, decor: Obj, res: ResIds, clear: bool) {
+    let alpha = if clear { 0.0 } else { 1.0 };
+    for id in res.seek {
+        if let Some(v) = ids.find(e, decor, id) {
+            ids.set_alpha(e, v, alpha);
+            e.drop_local(v);
+        }
+    }
+    if res.vvg == 0 || res.widget_container == 0 {
+        return;
+    }
+    let Some(pager_wrap) = ids.find(e, decor, res.vvg) else {
+        return;
+    };
+    let vis = if clear { 4 } else { 0 };
+    let mut stack = vec![(pager_wrap, 0u8)];
+    while let Some((node, depth)) = stack.pop() {
+        if let Some(w) = ids.find(e, node, res.widget_container) {
+            ids.set_vis(e, w, vis);
+            e.drop_local(w);
+        }
+        if depth < 2 && e.instance_of(node, ids.vg_cls) {
+            let n = ids.child_count(e, node);
+            for i in 0..n.min(6) {
+                if let Some(c) = ids.child_at(e, node, i) {
+                    stack.push((c, depth + 1));
+                }
+            }
+        }
+        if depth > 0 {
+            e.drop_local(node);
+        }
+    }
+    e.drop_local(pager_wrap);
+}
+
+pub(crate) fn toggle_clear_mode(e: Env) -> bool {
+    let work = {
+        let Ok(mut s) = DOCK.lock() else {
+            return false;
+        };
+        s.clear_mode = !s.clear_mode;
+        let mut collapse = false;
+        if s.clear_mode && s.expanded {
+            s.expanded = false;
+            s.animating = true;
+            s.last_tick_ms = 0;
+            collapse = true;
+        }
+        (s.clear_mode, s.decor, s.res, collapse)
+    };
+    let (on, decor, res, collapse) = work;
+    if let Some(decor) = decor {
+        let _ = e.frame(16, || {
+            let ids = view_ids(e)?;
+            apply_clear_mode_tree(e, ids, decor, res, on);
+            if collapse {
+                schedule_tick(e, decor, ANIM_STEP_MS);
+            }
+            Some(())
+        });
+    }
+    on
+}
+
 pub(crate) fn sync_cell_shift(e: Env, video_view: Obj) {
     if !ui_enabled() || video_view.is_null() {
         return;
     }
-    let (widget_id, shift_y) = {
+    let (widget_id, shift_y, clear_mode) = {
         let Ok(s) = DOCK.lock() else {
             return;
         };
@@ -986,6 +1064,7 @@ pub(crate) fn sync_cell_shift(e: Env, video_view: Obj) {
         (
             s.res.widget_container,
             compute_feed_shift(s.reveal, s.bar_h_px, current_bottom_lift(), s.density),
+            s.clear_mode,
         )
     };
     let _ = e.frame(12, || {
@@ -1009,6 +1088,9 @@ pub(crate) fn sync_cell_shift(e: Env, video_view: Obj) {
             owned = true;
             if let Some(w) = ids.find(e, cur, widget_id) {
                 ids.set_ty(e, w, shift_y);
+                if clear_mode {
+                    ids.set_vis(e, w, 4);
+                }
                 e.drop_local(w);
                 break;
             }
@@ -1165,6 +1247,7 @@ fn sync_chrome(e: Env, decor: Obj) {
         }
         let mut visual: Option<SyncVisual> = None;
         let mut feed_shift = None;
+        let mut clear_sync: Option<bool> = None;
         let mut active_tab = 0usize;
 
         if let Ok(mut s) = DOCK.lock() {
@@ -1210,6 +1293,12 @@ fn sync_chrome(e: Env, decor: Obj) {
                 }
             }
             active_tab = s.droplet.active;
+            if s.clear_mode && active_tab != 0 {
+                s.clear_mode = false;
+                clear_sync = Some(false);
+            } else if s.clear_mode && stock_visible {
+                clear_sync = Some(true);
+            }
             let want_light = s.droplet.active != 0 && !s.night_mode;
             let theme_changed = want_light != s.light_mode || glass_style != s.glass_style;
             s.light_mode = want_light;
@@ -1330,6 +1419,9 @@ fn sync_chrome(e: Env, decor: Obj) {
         }
         if let Some(shift_y) = feed_shift {
             apply_feed_shift_tree(e, ids, decor, res, shift_y);
+        }
+        if let Some(clear) = clear_sync {
+            apply_clear_mode_tree(e, ids, decor, res, clear);
         }
         if stock_visible && active_tab == 3 {
             clean_profile_clutter(e, ids, decor, res);
@@ -1608,6 +1700,7 @@ fn create_dock(e: Env, activity: Obj, decor: Obj) -> Option<()> {
         s.light_mode = false;
         s.glass_style = glass_style;
         s.bottom_lift = bottom_lift;
+        s.clear_mode = false;
         s.droplet = DropletState::default();
         s.animating = false;
         s.last_tick_ms = 0;

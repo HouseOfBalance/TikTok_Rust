@@ -1,6 +1,22 @@
 #![allow(non_snake_case)]
 use crate::{jni::*, preferences::*, SpenAction};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    Mutex, OnceLock,
+};
+
+static COMMENT_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn allow_auto_scroll(
+    attached: bool,
+    focused: bool,
+    editing: bool,
+    comment_open: bool,
+    on_home: bool,
+    swiping: bool,
+) -> bool {
+    attached && focused && !editing && !comment_open && on_home && !swiping
+}
 
 const ACTION_DOWN: i32 = 0;
 const ACTION_UP: i32 = 1;
@@ -403,6 +419,20 @@ fn perform_action(e: Env, view: Obj, action: SpenAction) {
                 sync_auto_scroll(e, None, view);
             }
         }
+        SpenAction::ClearMode => {
+            let on = crate::dock::toggle_clear_mode(e);
+            if let Some(r) = RUNTIME.get() {
+                crate::settings::toast(
+                    e,
+                    r.app,
+                    if on {
+                        "Clear Mode: ON"
+                    } else {
+                        "Clear Mode: OFF"
+                    },
+                );
+            }
+        }
         SpenAction::Off => {}
     }
 }
@@ -447,6 +477,16 @@ fn sync_auto_scroll(e: Env, activity: Option<Obj>, view: Obj) {
 }
 
 #[no_mangle]
+extern "system" fn Java_rust_H_commentShow(_: Env, _: Obj) {
+    COMMENT_OPEN.store(true, Relaxed);
+}
+
+#[no_mangle]
+extern "system" fn Java_rust_H_commentHide(_: Env, _: Obj) {
+    COMMENT_OPEN.store(false, Relaxed);
+}
+
+#[no_mangle]
 extern "system" fn Java_rust_H_videoEnded(e: Env, _: Obj) {
     if !RUNTIME
         .get()
@@ -455,14 +495,11 @@ extern "system" fn Java_rust_H_videoEnded(e: Env, _: Obj) {
         return;
     }
     let _ = e.frame(12, || {
-        let (view, activity) = {
+        let (view, activity, swiping) = {
             let Ok(state) = STATE.lock() else {
                 return Some(());
             };
-            if state.swipe.is_some() {
-                return Some(());
-            }
-            (state.auto_view?, state.auto_activity)
+            (state.auto_view?, state.auto_activity, state.swipe.is_some())
         };
         let attached = e
             .bool(view, c"isAttachedToWindow", c"()Z", &[])
@@ -471,7 +508,14 @@ extern "system" fn Java_rust_H_videoEnded(e: Env, _: Obj) {
             .bool(view, c"hasWindowFocus", c"()Z", &[])
             .unwrap_or(false);
         let editing = activity.is_some_and(|act| is_editing_text(e, act));
-        if attached && focused && !editing {
+        if allow_auto_scroll(
+            attached,
+            focused,
+            editing,
+            COMMENT_OPEN.load(Relaxed),
+            crate::dock::is_on_home_feed(),
+            swiping,
+        ) {
             start_swipe(e, view, SpenAction::Next);
         }
         Some(())
@@ -523,6 +567,7 @@ fn decor_view(e: Env, activity: Obj) -> Option<Obj> {
 
 #[no_mangle]
 extern "system" fn Java_rust_H_attach(e: Env, _: Obj, activity: Obj) {
+    COMMENT_OPEN.store(false, Relaxed);
     let _ = e.frame(24, || {
         let view = decor_view(e, activity)?;
         let listener = e.construct(c"rust/H", c"()V", &[])?;
@@ -735,7 +780,15 @@ extern "system" fn Java_rust_H_run(e: Env, _: Obj) {
                 }
             } else {
                 let editing = activity.is_some_and(|act| is_editing_text(e, act));
-                if focused && !editing {
+                let swiping = STATE.lock().is_ok_and(|s| s.swipe.is_some());
+                if allow_auto_scroll(
+                    attached,
+                    focused,
+                    editing,
+                    COMMENT_OPEN.load(Relaxed),
+                    crate::dock::is_on_home_feed(),
+                    swiping,
+                ) {
                     start_swipe(e, view, SpenAction::Next);
                 }
                 let _ = schedule(e, view, interval_ms);

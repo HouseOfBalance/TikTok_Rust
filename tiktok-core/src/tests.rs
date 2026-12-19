@@ -56,6 +56,8 @@ fn spen_button_machine_handles_single_double_and_hold() {
 
 #[test]
 fn spen_actions_and_speeds_cycle_cleanly() {
+    use crate::spen::allow_auto_scroll;
+
     let mut a = SpenAction::Next;
     for expected in [
         SpenAction::Prev,
@@ -63,6 +65,7 @@ fn spen_actions_and_speeds_cycle_cleanly() {
         SpenAction::Like,
         SpenAction::Pause,
         SpenAction::ToggleAutoScroll,
+        SpenAction::ClearMode,
         SpenAction::Off,
         SpenAction::Next,
     ] {
@@ -71,6 +74,19 @@ fn spen_actions_and_speeds_cycle_cleanly() {
         assert_eq!(SpenAction::from_u8(a.as_u8()), a);
         assert!(!a.label().is_empty());
     }
+    // Preserve wire value 6 = Off for upgrades from older preferences.
+    assert_eq!(SpenAction::from_u8(6), SpenAction::Off);
+    assert_eq!(SpenAction::from_u8(7), SpenAction::ClearMode);
+
+    // Auto-scroll guard blocks comments, non-home tabs, dialogs, keyboard input, and active swipes.
+    assert!(allow_auto_scroll(true, true, false, false, true, false));
+    assert!(!allow_auto_scroll(false, true, false, false, true, false));
+    assert!(!allow_auto_scroll(true, false, false, false, true, false));
+    assert!(!allow_auto_scroll(true, true, true, false, true, false));
+    assert!(!allow_auto_scroll(true, true, false, true, true, false));
+    assert!(!allow_auto_scroll(true, true, false, false, false, false));
+    assert!(!allow_auto_scroll(true, true, false, false, true, true));
+
     assert_eq!(speed_label(1.25), "1.25x");
     assert_eq!(speed_label(1.5), "1.5x");
     assert_eq!(speed_label(2.0), "2.0x");

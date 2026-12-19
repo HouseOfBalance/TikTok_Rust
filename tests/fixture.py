@@ -137,6 +137,17 @@ def sources(root):
     java(aw + "feed.adapter.VideoViewCell", """
         public void onPlayCompletedFirstTime(String id) {}
     """)
+    java(aw + "commentv2.commentpage.commonvideo.BaseCommentPageContainerFragment", """
+        public void onResume() {}
+        public void onPause() {}
+        public void onDestroyView() {}
+    """)
+    java(aw + "setting.services.AppUpdateService", """
+        public void LIZJ(boolean force, Object cb) {}
+    """)
+    java(aw + "setting.lego.BetaAppTask", """
+        public void run(Context ctx) {}
+    """)
     java(aw + "feed.controller.PlayerController",
          "public void applyRate(float speed) { System.out.println(speed); }")
     java(aw + "feed.controller.I18nPlayerController", base="extends PlayerController")
@@ -300,7 +311,17 @@ def build(root, output):
     jdk = Path(os.environ["JAVA_HOME"]).resolve() / "bin"
     sdk = Path(os.environ["ANDROID_HOME"]).resolve()
     tools = sdk / "build-tools/34.0.0"
+    if not tools.is_dir():
+        tools = sorted(
+            (sdk / "build-tools").iterdir(),
+            key=lambda p: tuple(int(x) for x in p.name.split(".") if x.isdigit()),
+        )[-1]
     platform = sdk / "platforms/android-34/android.jar"
+    if not platform.is_file():
+        platform = sorted(
+            (sdk / "platforms").glob("android-*/android.jar"),
+            key=lambda p: tuple(int(x) for x in p.parent.name.split("-") if x.isdigit()),
+        )[-1]
     sources(root)
     (root / "classes").mkdir()
     run(jdk / f"javac{exe}", "-encoding", "UTF-8", "--release", "8", "-g",

@@ -22,6 +22,8 @@ const PUT:&str="Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/
 const MAIN_ACTIVITY: &str = "Lcom/ss/android/ugc/aweme/main/MainActivity;";
 const BASE_ACTIVITY: &str = "Lcom/bytedance/ies/foundation/activity/BaseActivity;";
 const VIDEO_CELL: &str = "Lcom/ss/android/ugc/aweme/feed/adapter/VideoViewCell;";
+const COMMENT_PAGE: &str =
+    "Lcom/ss/android/ugc/aweme/commentv2/commentpage/commonvideo/BaseCommentPageContainerFragment;";
 const KEY_EVENT: &str = "Landroid/view/KeyEvent;";
 const LIST: &str = "Ljava/util/List;";
 const USER: &str = "Lcom/ss/android/ugc/aweme/profile/model/User;";
@@ -59,6 +61,10 @@ const FEED_SCREEN_CTX: &str =
     "Lcom/ss/android/ugc/aweme/videoadaption/adaptionhandler/FeedScreenContext;";
 const VIDEO_ADAPT: &str =
     "Lcom/ss/android/ugc/aweme/videoadaption/adaptionparams/VideoAdaptionResult;";
+const APP_UPDATE_SVC: &str = "Lcom/ss/android/ugc/aweme/setting/services/AppUpdateService;";
+const BETA_TASK: &str = "Lcom/ss/android/ugc/aweme/setting/lego/BetaAppTask;";
+const PLAY_APP_UPDATE: &str = "Lcom/google/android/play/core/appupdate/j;";
+const PLAY_UPDATE_INFO: &str = "Lcom/google/android/play/core/appupdate/a;";
 
 const LIVE_COLD_COVER: &str =
     "Lcom/bytedance/android/livesdk/livesetting/watchlive/player/LiveColdStartCoverSCExp;";
@@ -79,7 +85,10 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("speed", &["speed", "renderSpeed", "speedAvailable"]),
     ("share", &["sanitize"]),
     ("settings", &["wrap", "init"]),
-    ("spen", &["spenAttach", "spenKey", "videoEnded"]),
+    (
+        "spen",
+        &["spenAttach", "spenKey", "videoEnded", "commentGuard"],
+    ),
     (
         "ui",
         &[
@@ -94,6 +103,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "inboxSkylight",
             "settingsList",
             "fullVideo",
+            "appUpdate",
         ],
     ),
     (
@@ -306,6 +316,22 @@ impl Plan {
             {
                 out.push(Edit::insert(m.id, 0, vec![0x71, 0, 0]).method(1, hook("videoEnded()V")));
                 self.hit("videoEnded");
+            }
+            if self.has("spen")
+                && instance
+                && m.class == COMMENT_PAGE
+                && m.ret == "V"
+                && m.params.is_empty()
+            {
+                let target = match m.name {
+                    "onResume" => Some("commentShow()V"),
+                    "onPause" | "onDestroyView" => Some("commentHide()V"),
+                    _ => None,
+                };
+                if let Some(sig) = target {
+                    out.push(Edit::insert(m.id, 0, vec![0x71, 0, 0]).method(1, hook(sig)));
+                    self.hit("commentGuard");
+                }
             }
             if self.has("ui") && self.ui(d, m, &mut out)? {
                 return Ok(());
@@ -755,6 +781,23 @@ impl Plan {
             self.hit("fullVideo");
             return Ok(true);
         }
+        if instance
+            && ((m.class == APP_UPDATE_SVC
+                && m.ret == "V"
+                && m.params.len() == 2
+                && m.params[0] == "Z")
+                || (m.class == BETA_TASK
+                    && m.name == "run"
+                    && m.ret == "V"
+                    && m.params == [CONTEXT])
+                || (m.class == PLAY_APP_UPDATE
+                    && m.ret == "Z"
+                    && m.params == [PLAY_UPDATE_INFO, "I", "Landroid/app/Activity;", "I"]))
+        {
+            out.push(early(m, 0)?);
+            self.hit("appUpdate");
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -1078,6 +1121,7 @@ mod tests {
             "inboxSkylight",
             "settingsList",
             "fullVideo",
+            "appUpdate",
             "context",
             "wrap",
             "init",
@@ -1107,6 +1151,7 @@ mod tests {
             "spenAttach",
             "spenKey",
             "videoEnded",
+            "commentGuard",
             "context",
             "wrap",
             "init",

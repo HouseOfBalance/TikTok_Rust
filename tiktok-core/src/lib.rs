@@ -21,6 +21,7 @@ pub(crate) enum SpenAction {
     Like,
     Pause,
     ToggleAutoScroll,
+    ClearMode,
     Off,
 }
 
@@ -33,6 +34,7 @@ impl SpenAction {
             3 => Self::Like,
             4 => Self::Pause,
             5 => Self::ToggleAutoScroll,
+            7 => Self::ClearMode,
             _ => Self::Off,
         }
     }
@@ -46,11 +48,21 @@ impl SpenAction {
             Self::Pause => 4,
             Self::ToggleAutoScroll => 5,
             Self::Off => 6,
+            Self::ClearMode => 7,
         }
     }
 
     pub(crate) fn next_cycle(self) -> Self {
-        Self::from_u8((self.as_u8() + 1) % 7)
+        match self {
+            Self::Next => Self::Prev,
+            Self::Prev => Self::Profile,
+            Self::Profile => Self::Like,
+            Self::Like => Self::Pause,
+            Self::Pause => Self::ToggleAutoScroll,
+            Self::ToggleAutoScroll => Self::ClearMode,
+            Self::ClearMode => Self::Off,
+            Self::Off => Self::Next,
+        }
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -61,6 +73,7 @@ impl SpenAction {
             Self::Like => "Double-tap like",
             Self::Pause => "Pause / Play",
             Self::ToggleAutoScroll => "Toggle Auto-Scroll",
+            Self::ClearMode => "Toggle Clear Mode",
             Self::Off => "Disabled",
         }
     }
